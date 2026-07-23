@@ -2,9 +2,12 @@
 <html lang="ja">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1, viewport-fit=cover">
 
     <title>🍦 IceMap</title>
+
     <meta name="theme-color" content="#49b7ff">
     <meta
         name="description"
@@ -26,11 +29,66 @@
     <link rel="stylesheet" href="css/modal.css">
     <link rel="stylesheet" href="css/animation.css">
     <link rel="stylesheet" href="css/responsive.css">
+    <link rel="stylesheet" href="css/toast.css">
 
-    <!-- CSSより確実にhidden属性を優先するための安全策 -->
+    <!-- 元CSSを変更せず、動作に必要な状態クラスだけ補う。 -->
     <style>
         [hidden] {
             display: none !important;
+        }
+
+        #sheet {
+            transition: transform 0.3s ease;
+        }
+
+        #sheet.collapsed {
+            transform: translateY(calc(100% - 58px));
+        }
+
+        .facilityCard.selected {
+            outline: 4px solid rgba(75, 188, 255, 0.32);
+            transform: translateY(-3px);
+        }
+
+        .mapButton:disabled {
+            cursor: progress;
+            opacity: 0.65;
+        }
+
+        .facilityDetailIcon {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 68px;
+            height: 68px;
+            margin-bottom: 14px;
+            border-radius: 22px;
+            background: linear-gradient(
+                135deg,
+                var(--primary),
+                var(--mint)
+            );
+            color: #fff;
+            font-size: 34px;
+        }
+
+        .facilityDetailCategory {
+            color: var(--primary-dark);
+            font-size: 12px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+        }
+
+        .facilityDetailDistance,
+        .facilityDetailAddress,
+        .facilityDetailHours {
+            margin-top: 8px;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            #sheet {
+                transition: none;
+            }
         }
     </style>
 </head>
@@ -40,7 +98,7 @@
     <main id="map" aria-label="周辺スポットの地図"></main>
     <div class="mapAtmosphere" aria-hidden="true"></div>
 
-    <!-- 現在地と、将来追加するアイス必要度 -->
+    <!-- アプリ上部 -->
     <header class="topbar">
         <div class="brand">
             <div class="brandMark" aria-hidden="true">🍦</div>
@@ -51,59 +109,94 @@
 
                 <div class="locationStatus">
                     <span aria-hidden="true">📍</span>
-                    <span id="currentLocationName">現在地を確認しています…</span>
+                    <span id="currentLocationName">
+                        東京駅周辺（現在地ボタンで変更）
+                    </span>
                 </div>
             </div>
         </div>
 
-        <!-- WBGTはVersion1では未実装。将来の表示場所だけ維持する -->
+        <!-- Version 1では表示場所のみ確保 -->
         <div class="heatPanel" aria-label="アイス必要度">
-            <div id="statusIce" class="iceLevel" aria-label="アイス必要度 未取得">🍨</div>
-            <div id="statusWBGT" class="wbgt">アイス必要度 --</div>
+            <div
+                id="statusIce"
+                class="iceLevel"
+                aria-label="アイス必要度 未取得">
+                🍨
+            </div>
+
+            <div id="statusWBGT" class="wbgt">
+                アイス必要度 --
+            </div>
         </div>
     </header>
 
-    <!-- 表示カテゴリ。画面表示とdata-filterの対応はapp.jsの定数に統一する -->
+    <!-- スポットカテゴリ -->
     <nav id="filterBar" aria-label="スポットの絞り込み">
-        <button class="chip active" type="button" data-filter="all" aria-pressed="true">
+        <button
+            class="chip active"
+            type="button"
+            data-filter="all"
+            aria-pressed="true">
             <span class="chipIcon" aria-hidden="true">🗺️</span>
             <span>すべて</span>
         </button>
 
-        <button class="chip" type="button" data-filter="ice" aria-pressed="false">
+        <button
+            class="chip"
+            type="button"
+            data-filter="ice"
+            aria-pressed="false">
             <span class="chipIcon" aria-hidden="true">🍦</span>
             <span>アイス</span>
         </button>
 
-        <button class="chip" type="button" data-filter="drink" aria-pressed="false">
+        <button
+            class="chip"
+            type="button"
+            data-filter="drink"
+            aria-pressed="false">
             <span class="chipIcon" aria-hidden="true">🥤</span>
             <span>給水</span>
         </button>
 
-        <button class="chip" type="button" data-filter="rest" aria-pressed="false">
+        <button
+            class="chip"
+            type="button"
+            data-filter="rest"
+            aria-pressed="false">
             <span class="chipIcon" aria-hidden="true">🌳</span>
             <span>休憩</span>
         </button>
 
-        <button class="chip" type="button" data-filter="toilet" aria-pressed="false">
+        <button
+            class="chip"
+            type="button"
+            data-filter="toilet"
+            aria-pressed="false">
             <span class="chipIcon" aria-hidden="true">🚻</span>
             <span>トイレ</span>
         </button>
 
-        <button class="chip" type="button" data-filter="aed" aria-pressed="false">
+        <button
+            class="chip"
+            type="button"
+            data-filter="aed"
+            aria-pressed="false">
             <span class="chipIcon" aria-hidden="true">❤️</span>
             <span>AED</span>
         </button>
     </nav>
 
-    <!-- 地図操作 -->
+    <!-- 現在地ボタン。押すまでGPSは使わない。 -->
     <div class="utilityRail">
         <button
             id="currentLocationBtn"
             class="mapButton primary"
             type="button"
-            title="現在地へ移動"
-            aria-label="現在地へ移動">
+            title="現在地を取得して周辺を検索"
+            aria-label="現在地を取得して周辺を検索"
+            aria-busy="false">
             📍
         </button>
     </div>
@@ -122,21 +215,38 @@
 
         <div class="sheetHeader">
             <div>
-                <div class="sheetSubTitle">Nearby Spots</div>
+                <div class="sheetSubTitle">
+                    Nearby Spots
+                </div>
                 <h2>近くのスポット</h2>
             </div>
 
-            <div id="spotCount" class="spotCount" aria-live="polite">0件</div>
+            <div
+                id="spotCount"
+                class="spotCount"
+                aria-live="polite">
+                0件
+            </div>
         </div>
 
-        <div id="messageArea" role="status" aria-live="polite"></div>
+        <div
+            id="messageArea"
+            role="status"
+            aria-live="polite">
+        </div>
+
         <div id="cardList"></div>
     </section>
 
     <!-- 一時メッセージ -->
-    <div id="toast" role="status" aria-live="polite"></div>
+    <div
+        id="toast"
+        class="toast"
+        role="status"
+        aria-live="polite">
+    </div>
 
-    <!-- 施設詳細。ナビは端末判定後にGoogle MapsまたはApple Mapsへ直接移動する -->
+    <!-- 施設詳細 -->
     <div
         id="facilityModal"
         class="modal"
@@ -144,33 +254,54 @@
         aria-modal="true"
         aria-labelledby="facilityDetailTitle"
         hidden>
+
         <div class="modalCard">
             <div id="facilityDetail"></div>
 
             <div class="modalActions">
-                <button id="startNavigationBtn" class="modalButton" type="button">
+                <button
+                    id="startNavigationBtn"
+                    class="modalButton"
+                    type="button">
                     ここへ行く
                 </button>
-                <button id="facilityCloseBtn" class="modalCancel" type="button">
+
+                <button
+                    id="facilityCloseBtn"
+                    class="modalCancel"
+                    type="button">
                     閉じる
                 </button>
             </div>
         </div>
     </div>
 
-    <!-- GPS・施設取得中 -->
-    <div id="loadingScreen" role="status" aria-live="polite">
+    <!-- 施設取得・現在地取得中のみ表示 -->
+    <div
+        id="loadingScreen"
+        role="status"
+        aria-live="polite"
+        hidden>
+
         <div class="loadingCard">
             <div class="spinner" aria-hidden="true"></div>
-            <h2 id="loadingTitle">現在地を確認しています</h2>
-            <p id="loadingMessage">初回のみ位置情報の許可をお願いします。</p>
+
+            <h2 id="loadingTitle">
+                周辺スポットを読み込んでいます
+            </h2>
+
+            <p id="loadingMessage">
+                少しお待ちください。
+            </p>
         </div>
     </div>
 
     <script
         src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
         integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
-        crossorigin=""></script>
+        crossorigin="">
+    </script>
+
     <script src="app.js"></script>
 </body>
 </html>
