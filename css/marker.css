@@ -1,0 +1,140 @@
+/*====================================================================
+
+ 役割: 地図上に表示する施設カスタムマーカー、マーカーカラー、およびユーザー現在地ピンのスタイル管理
+ 担当UI: Leafletカスタムマーカーアイコン、施設種別マーカー、ユーザー現在地ピン
+ 関連HTML: Leaflet Marker DOM (.markerShell, .facilityMarker, .userMarker, 各種 .marker-*)
+
+====================================================================*/
+
+/*====================================================================
+
+ Leaflet Marker
+
+====================================================================*/
+
+.markerShell{
+
+    background:transparent!important;
+
+    border:none!important;
+
+}
+
+
+
+.facilityMarker{
+
+    width:56px;
+
+    height:56px;
+
+    border-radius:20px;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    font-size:28px;
+
+    color:white;
+
+    border:4px solid white;
+
+    box-shadow:var(--shadow);
+
+    transition:.25s;
+
+}
+
+
+
+.facilityMarker:hover{
+
+    transform:scale(1.12);
+
+}
+
+
+
+/*====================================================
+
+ Marker Color
+
+====================================================*/
+
+.marker-ice{
+
+    background:#49bfff;
+
+}
+
+
+
+.marker-drink{
+
+    background:#34c4d8;
+
+}
+
+
+
+.marker-park{
+
+    background:#48ca69;
+
+}
+
+
+
+.marker-toilet{
+
+    background:#8873ff;
+
+}
+
+
+
+.marker-aed{
+
+    background:#ff5d75;
+
+}
+
+
+
+.marker-convenience{
+
+    background:#ffb84d;
+
+}
+
+
+
+/*====================================================
+
+ User Marker
+
+====================================================*/
+
+.userMarker{
+
+    width:34px;
+
+    height:34px;
+
+    border-radius:50%;
+
+    background:#3daeff;
+
+    border:4px solid white;
+
+    box-shadow:
+
+        0 0 0 10px rgba(61,174,255,.18);
+
+    animation:userPulse 2s infinite;
+
+}
+

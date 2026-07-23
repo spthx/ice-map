@@ -1,0 +1,200 @@
+/*====================================================================
+
+ 役割: アプリ上部ヘッダー（ブランドロゴ、タイトル、現在地表示、WBGT/アイス必要度パネル）のスタイル管理
+ 担当UI: トップバーヘッダー、ブランド表記、WBGTパネル
+ 関連HTML: <header class="topbar">, <div class="brand">, <div class="brandMark">, <div class="brandCopy">, <div class="productName">, <h1>, <div class="locationStatus">, <div class="heatPanel">, <div class="iceLevel">, <div class="wbgt">
+
+====================================================================*/
+
+/*====================================================================
+
+ Header
+
+====================================================================*/
+
+.topbar{
+
+    position:absolute;
+
+    top:14px;
+
+    left:14px;
+
+    right:14px;
+
+    z-index:1000;
+
+    display:flex;
+
+    justify-content:space-between;
+
+    align-items:center;
+
+    padding:16px;
+
+    border-radius:26px;
+
+    background:
+
+        rgba(255,255,255,.75);
+
+    backdrop-filter:
+
+        blur(18px);
+
+    box-shadow:
+
+        var(--shadow);
+
+}
+
+
+
+.brand{
+
+    display:flex;
+
+    align-items:center;
+
+    gap:14px;
+
+}
+
+
+
+.brandMark{
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    width:60px;
+
+    height:60px;
+
+    border-radius:18px;
+
+    font-size:34px;
+
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            #8ee4ff,
+
+            #47b7ff
+
+        );
+
+    color:white;
+
+    box-shadow:
+
+        0 10px 25px rgba(71,183,255,.35);
+
+}
+
+
+
+.brandCopy{
+
+    display:flex;
+
+    flex-direction:column;
+
+}
+
+
+
+.productName{
+
+    font-size:10px;
+
+    letter-spacing:.30em;
+
+    color:var(--primary-dark);
+
+    font-weight:700;
+
+}
+
+
+
+.brandCopy h1{
+
+    margin-top:2px;
+
+    font-size:24px;
+
+    font-weight:900;
+
+}
+
+
+
+.locationStatus{
+
+    margin-top:8px;
+
+    font-size:13px;
+
+    color:var(--sub);
+
+}
+
+
+
+/*====================================================================
+
+ WBGT
+
+====================================================================*/
+
+.heatPanel{
+
+    display:flex;
+
+    flex-direction:column;
+
+    align-items:flex-end;
+
+    gap:6px;
+
+}
+
+
+
+.iceLevel{
+
+    font-size:26px;
+
+    letter-spacing:2px;
+
+}
+
+
+
+.wbgt{
+
+    padding:
+
+        6px 12px;
+
+    border-radius:999px;
+
+    background:
+
+        var(--orange-light);
+
+    color:#b86a00;
+
+    font-size:13px;
+
+    font-weight:700;
+
+}
+

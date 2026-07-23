@@ -1,0 +1,124 @@
+/*====================================================================
+
+ 役割: 画面上部カテゴリフィルターバーおよびフィルターチップボタンのスタイル管理
+ 担当UI: フィルターバーナビゲーション、フィルターチップボタン
+ 関連HTML: <nav id="filterBar">, <button class="chip">, <div class="chipIcon">, <span>
+
+====================================================================*/
+
+/*====================================================================
+
+ FILTER BAR
+
+ 上部カテゴリ
+
+====================================================================*/
+
+#filterBar{
+
+    position:absolute;
+
+    top:112px;
+
+    left:14px;
+
+    right:14px;
+
+    z-index:900;
+
+    display:flex;
+
+    gap:10px;
+
+    overflow-x:auto;
+
+    scrollbar-width:none;
+
+    padding-bottom:6px;
+
+}
+
+#filterBar::-webkit-scrollbar{
+
+    display:none;
+
+}
+
+
+
+.chip{
+
+    flex:0 0 auto;
+
+    width:74px;
+
+    height:74px;
+
+    border-radius:22px;
+
+    background:rgba(255,255,255,.88);
+
+    backdrop-filter:blur(14px);
+
+    display:flex;
+
+    flex-direction:column;
+
+    justify-content:center;
+
+    align-items:center;
+
+    gap:6px;
+
+    box-shadow:var(--shadow-sm);
+
+    transition:.25s;
+
+}
+
+
+
+.chip:hover{
+
+    transform:translateY(-3px);
+
+}
+
+
+
+.chip.active{
+
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            var(--primary),
+
+            var(--mint)
+
+        );
+
+    color:white;
+
+}
+
+
+
+.chipIcon{
+
+    font-size:26px;
+
+}
+
+
+
+.chip span{
+
+    font-size:12px;
+
+    font-weight:700;
+
+}
+

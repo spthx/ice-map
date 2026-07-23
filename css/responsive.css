@@ -1,0 +1,98 @@
+/*====================================================================
+
+ 役割: スマホ小型画面（max-width: 480px）およびタブレット/PC大型画面（min-width: 900px）用のレスポンシブスタイルの管理
+ 担当UI: 各ブレイクポイントに対応するヘッダー、ブランド表記、フィルターチップ、スポットカード、ボトムシート等の調整
+ 関連HTML: 全画面要素 (.topbar, .brandMark, .brandCopy h1, .chip, .facilityCard, #filterBar, #sheet)
+
+====================================================================*/
+
+/*====================================================
+
+ Responsive
+
+====================================================*/
+
+@media(max-width:480px){
+
+    .topbar{
+
+        padding:14px;
+
+    }
+
+    .brandMark{
+
+        width:54px;
+
+        height:54px;
+
+        font-size:30px;
+
+    }
+
+    .brandCopy h1{
+
+        font-size:20px;
+
+    }
+
+    .chip{
+
+        width:68px;
+
+        height:68px;
+
+    }
+
+    .facilityCard{
+
+        padding:16px;
+
+    }
+
+}
+
+
+
+/*====================================================
+
+ Tablet
+
+====================================================*/
+
+@media(min-width:900px){
+
+    .topbar{
+
+        width:480px;
+
+        left:24px;
+
+        right:auto;
+
+    }
+
+    #filterBar{
+
+        left:24px;
+
+        right:24px;
+
+    }
+
+    #sheet{
+
+        width:470px;
+
+        right:auto;
+
+        left:24px;
+
+        height:78vh;
+
+        border-radius:28px;
+
+    }
+
+}
+

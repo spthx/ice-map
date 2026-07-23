@@ -1,0 +1,622 @@
+/*====================================================================
+
+ 役割: 施設スポットカード、カードリスト容器、施設カテゴリ別スタイル、各種タグ、カードアクションボタン、EmptyState表示のスタイル管理
+ 担当UI: スポットカード一覧リスト、施設詳細カード、アイコンカラー、タグバッジ、詳細・ナビボタン、空状態表示
+ 関連HTML: <div id="cardList">, <div class="emptyState">, <div class="facilityCard">, <div class="cardHeader">, <div class="cardLeft">, <div class="cardIcon">, <div class="cardTitle">, <div class="cardCategory">, <div class="cardName">, <div class="cardDistance">, <div class="cardTags">, <span class="tag">, <div class="cardInfo">, <div class="cardButtons">
+
+====================================================================*/
+
+/*====================================================================
+
+ Card List
+
+ app.js がカードを追加する
+
+====================================================================*/
+
+#cardList{
+
+    flex:1;
+
+    overflow-y:auto;
+
+    padding:
+
+        12px
+
+        16px
+
+        30px;
+
+}
+
+
+
+/* スクロールバー */
+
+#cardList::-webkit-scrollbar{
+
+    width:8px;
+
+}
+
+
+
+#cardList::-webkit-scrollbar-thumb{
+
+    background:#d3e6f2;
+
+    border-radius:999px;
+
+}
+
+
+
+/*====================================================================
+
+ Empty State
+
+====================================================================*/
+
+.emptyState{
+
+    display:flex;
+
+    flex-direction:column;
+
+    justify-content:center;
+
+    align-items:center;
+
+    text-align:center;
+
+    color:var(--sub);
+
+    padding:60px 20px;
+
+}
+
+
+
+.emptyState .icon{
+
+    font-size:58px;
+
+    margin-bottom:16px;
+
+}
+
+
+
+.emptyState h3{
+
+    font-size:22px;
+
+    margin-bottom:8px;
+
+}
+
+
+
+.emptyState p{
+
+    line-height:1.7;
+
+    font-size:14px;
+
+}
+
+
+
+/*====================================================================
+
+ Spot Card
+
+ 近くのスポットカード
+
+ app.js が生成する
+
+====================================================================*/
+
+.facilityCard{
+
+    position:relative;
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:14px;
+
+    margin-bottom:16px;
+
+    padding:18px;
+
+    border-radius:26px;
+
+    background:white;
+
+    border:1px solid var(--line);
+
+    box-shadow:var(--shadow-sm);
+
+    transition:.25s;
+
+}
+
+
+
+.facilityCard:hover{
+
+    transform:translateY(-4px);
+
+    box-shadow:var(--shadow);
+
+}
+
+
+
+/*====================================================================
+
+ 左カラーライン
+
+====================================================================*/
+
+.facilityCard::before{
+
+    content:"";
+
+    position:absolute;
+
+    left:0;
+
+    top:18px;
+
+    bottom:18px;
+
+    width:6px;
+
+    border-radius:999px;
+
+    background:var(--primary);
+
+}
+
+
+
+/*====================================================================
+
+ 種類別カラー
+
+====================================================================*/
+
+.type-ice::before{
+
+    background:#4fc3ff;
+
+}
+
+
+
+.type-drink::before{
+
+    background:#36c7d8;
+
+}
+
+
+
+.type-park::before{
+
+    background:#4fd17b;
+
+}
+
+
+
+.type-toilet::before{
+
+    background:#9a82ff;
+
+}
+
+
+
+.type-aed::before{
+
+    background:#ff5b74;
+
+}
+
+
+
+.type-convenience::before{
+
+    background:#ffb84d;
+
+}
+
+
+
+/*====================================================================
+
+ Header
+
+====================================================================*/
+
+.cardHeader{
+
+    display:flex;
+
+    justify-content:space-between;
+
+    gap:12px;
+
+}
+
+
+
+/*====================================================================
+
+ 左側
+
+====================================================================*/
+
+.cardLeft{
+
+    display:flex;
+
+    gap:14px;
+
+}
+
+
+
+/*====================================================================
+
+ アイコン
+
+====================================================================*/
+
+.cardIcon{
+
+    width:56px;
+
+    height:56px;
+
+    border-radius:18px;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    font-size:28px;
+
+    color:white;
+
+    background:linear-gradient(
+
+        135deg,
+
+        var(--primary),
+
+        var(--mint)
+
+    );
+
+}
+
+
+
+/*====================================================================
+
+ 種類別アイコン背景
+
+====================================================================*/
+
+.type-ice .cardIcon{
+
+    background:#49bfff;
+
+}
+
+
+
+.type-drink .cardIcon{
+
+    background:#32c4d9;
+
+}
+
+
+
+.type-park .cardIcon{
+
+    background:#42c76c;
+
+}
+
+
+
+.type-aed .cardIcon{
+
+    background:#ff6078;
+
+}
+
+
+
+.type-convenience .cardIcon{
+
+    background:#ffb54c;
+
+}
+
+
+
+.type-toilet .cardIcon{
+
+    background:#8d76ff;
+
+}
+
+
+
+/*====================================================================
+
+ タイトル
+
+====================================================================*/
+
+.cardTitle{
+
+    display:flex;
+
+    flex-direction:column;
+
+    justify-content:center;
+
+}
+
+
+
+.cardCategory{
+
+    font-size:12px;
+
+    color:var(--primary-dark);
+
+    font-weight:700;
+
+    letter-spacing:.08em;
+
+}
+
+
+
+.cardName{
+
+    margin-top:4px;
+
+    font-size:19px;
+
+    font-weight:800;
+
+    line-height:1.3;
+
+}
+
+
+
+/*====================================================================
+
+ 距離
+
+====================================================================*/
+
+.cardDistance{
+
+    text-align:right;
+
+}
+
+
+
+.cardDistance .distance{
+
+    font-size:22px;
+
+    font-weight:800;
+
+}
+
+
+
+.cardDistance .walk{
+
+    margin-top:4px;
+
+    font-size:13px;
+
+    color:var(--sub);
+
+}
+
+
+
+/*====================================================================
+
+ タグ
+
+====================================================================*/
+
+.cardTags{
+
+    display:flex;
+
+    flex-wrap:wrap;
+
+    gap:8px;
+
+}
+
+
+
+.tag{
+
+    padding:
+
+        7px
+
+        12px;
+
+    border-radius:999px;
+
+    font-size:12px;
+
+    font-weight:700;
+
+}
+
+
+
+/* 営業中 */
+
+.tag.open{
+
+    background:#e9fff4;
+
+    color:#20a24b;
+
+}
+
+
+
+/* アイス */
+
+.tag.ice{
+
+    background:#e8f7ff;
+
+    color:#0087d6;
+
+}
+
+
+
+/* AED */
+
+.tag.aed{
+
+    background:#ffe7ec;
+
+    color:#d62146;
+
+}
+
+
+
+/* 公園 */
+
+.tag.park{
+
+    background:#efffec;
+
+    color:#299f48;
+
+}
+
+
+
+/*====================================================================
+
+ 詳細
+
+====================================================================*/
+
+.cardInfo{
+
+    display:flex;
+
+    flex-direction:column;
+
+    gap:8px;
+
+    color:var(--sub);
+
+    font-size:14px;
+
+}
+
+
+
+.cardInfoRow{
+
+    display:flex;
+
+    gap:10px;
+
+}
+
+
+
+/*====================================================================
+
+ ボタン
+
+====================================================================*/
+
+.cardButtons{
+
+    display:flex;
+
+    gap:10px;
+
+}
+
+
+
+.cardButtons button{
+
+    flex:1;
+
+    height:48px;
+
+    border-radius:14px;
+
+    font-weight:700;
+
+}
+
+
+
+/* 地図 */
+
+.cardButtons .detail{
+
+    background:#eef7fc;
+
+}
+
+
+
+/* ナビ */
+
+.cardButtons .route{
+
+    color:white;
+
+    background:linear-gradient(
+
+        135deg,
+
+        var(--primary),
+
+        var(--mint)
+
+    );
+
+}
+

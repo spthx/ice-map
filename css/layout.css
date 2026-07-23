@@ -1,0 +1,198 @@
+/*====================================================================
+
+ 役割: メインレイアウト構造、マップ領域、背景雰囲気演出、Leaflet標準UIカスタマイズ、フローティングボタンのスタイル管理
+ 担当UI: 地図コンテナ、背景グラデーション、Leafletコントロール、現在地フローティングボタン
+ 関連HTML: <div id="map">, <div class="mapAtmosphere">, <div class="utilityRail">, <button id="currentLocationBtn">, Leafletコントロール要素 (.leaflet-*)
+
+====================================================================*/
+
+/*====================================================================
+
+ Main Layout
+
+====================================================================*/
+
+#map{
+
+    position:fixed;
+
+    inset:0;
+
+    z-index:1;
+
+}
+
+
+
+.mapAtmosphere{
+
+    position:fixed;
+
+    inset:0;
+
+    z-index:5;
+
+    pointer-events:none;
+
+    background:
+
+        radial-gradient(
+
+            circle at top right,
+
+            rgba(75,188,255,.20),
+
+            transparent 40%
+
+        ),
+
+        radial-gradient(
+
+            circle at bottom left,
+
+            rgba(86,216,183,.16),
+
+            transparent 45%
+
+        );
+
+}
+
+
+
+/*====================================================================
+
+ Leaflet
+
+ Leaflet標準UIの調整
+
+====================================================================*/
+
+.leaflet-container{
+
+    background:#dff4ff;
+
+    font-family:inherit;
+
+}
+
+
+
+.leaflet-control-attribution{
+
+    background:
+
+        rgba(255,255,255,.85)!important;
+
+    border-radius:12px!important;
+
+    padding:4px 8px!important;
+
+    font-size:11px!important;
+
+}
+
+
+
+.leaflet-control-zoom{
+
+    border:none!important;
+
+    box-shadow:
+
+        var(--shadow)!important;
+
+}
+
+
+
+.leaflet-control-zoom a{
+
+    width:46px!important;
+
+    height:46px!important;
+
+    line-height:46px!important;
+
+    border:none!important;
+
+    font-size:22px!important;
+
+}
+
+
+
+/*====================================================================
+
+ Floating Button
+
+ GoogleMap風現在地ボタン
+
+====================================================================*/
+
+.utilityRail{
+
+    position:absolute;
+
+    right:18px;
+
+    bottom:230px;
+
+    z-index:950;
+
+}
+
+
+
+.mapButton{
+
+    width:62px;
+
+    height:62px;
+
+    border-radius:50%;
+
+    background:white;
+
+    display:flex;
+
+    justify-content:center;
+
+    align-items:center;
+
+    box-shadow:var(--shadow-lg);
+
+    font-size:28px;
+
+    transition:.25s;
+
+}
+
+
+
+.mapButton:hover{
+
+    transform:scale(1.08);
+
+}
+
+
+
+.mapButton.primary{
+
+    background:
+
+        linear-gradient(
+
+            135deg,
+
+            var(--primary),
+
+            var(--mint)
+
+        );
+
+    color:white;
+
+}
+
