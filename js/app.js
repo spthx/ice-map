@@ -45,9 +45,10 @@ const OVERPASS_RESULT_LIMIT = 60;
 
 // 公開Overpass API。短い上限時間で順番にフォールバックする。
 const OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-    "https://overpass-api.de/api/interpreter"
+    "https://overpass.private.coffee/api/interpreter"
 ];
 
 /*======================================================================
@@ -428,9 +429,6 @@ function buildSupportQuery(lat, lng) {
 (
   nwr["amenity"="drinking_water"](around:${SEARCH_RADIUS},${lat},${lng});
   node["amenity"="vending_machine"]["vending"~"drinks|water"](around:${SEARCH_RADIUS},${lat},${lng});
-  node["amenity"="bench"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="shelter"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["building"="gazebo"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["leisure"="park"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="toilets"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["emergency"="defibrillator"](around:${SEARCH_RADIUS},${lat},${lng});
@@ -440,39 +438,61 @@ out center ${OVERPASS_RESULT_LIMIT};
 }
 
 async function fetchOverpass(query) {
-    for (const endpoint of OVERPASS_ENDPOINTS) {
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT);
+    // 公開ミラーを同時に試し、最初に成功した応答だけを使う。
+    // 成功後は残りを中断するため、遅いミラーのタイムアウトを待たない。
+    const groupController = new AbortController();
 
-        try {
-            console.log(`[IceMap] Trying endpoint: ${endpoint}`);
-            const response = await fetch(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
-                body: "data=" + encodeURIComponent(query),
-                signal: controller.signal,
-                cache: "no-store",
-                credentials: "omit"
-            });
-
-            if (!response.ok) {
-                throw new Error(`HTTP ${response.status}`);
-            }
-
-            const data = await response.json();
-            if (Array.isArray(data.elements)) return data;
-            throw new Error("Invalid Overpass response");
-        } catch (error) {
-            const reason = error.name === "AbortError" ? "timeout" : error.message;
-            console.warn(`[IceMap] Endpoint failed (${reason}): ${endpoint}`);
-        } finally {
-            clearTimeout(timeoutId);
-        }
+    try {
+        return await Promise.any(
+            OVERPASS_ENDPOINTS.map((endpoint) =>
+                requestOverpass(endpoint, query, groupController.signal)
+            )
+        );
+    } catch (error) {
+        console.warn("[IceMap] All Overpass endpoints failed.", error);
+        return null;
+    } finally {
+        groupController.abort();
     }
-
-    return null;
 }
 
+async function requestOverpass(endpoint, query, groupSignal) {
+    const controller = new AbortController();
+    const abortFromGroup = () => controller.abort();
+    groupSignal.addEventListener("abort", abortFromGroup, { once: true });
+    const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT);
+
+    try {
+        console.log(`[IceMap] Trying endpoint: ${endpoint}`);
+        const response = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: "data=" + encodeURIComponent(query),
+            signal: controller.signal,
+            cache: "no-store",
+            credentials: "omit"
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+        }
+
+        const data = await response.json();
+        if (!Array.isArray(data.elements)) {
+            throw new Error("Invalid Overpass response");
+        }
+        return data;
+    } catch (error) {
+        if (!groupSignal.aborted) {
+            const reason = error.name === "AbortError" ? "timeout" : error.message;
+            console.warn(`[IceMap] Endpoint failed (${reason}): ${endpoint}`);
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeoutId);
+        groupSignal.removeEventListener("abort", abortFromGroup);
+    }
+}
 function normalizeFacilities(elements = [], originLat, originLng) {
     return elements.map((element) => {
         const facilityLat = element.lat ?? element.center?.lat;
