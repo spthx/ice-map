@@ -1,1023 +1,530 @@
 /*======================================================================
-    IceMap Version 1.1.0
 
-    起動時には位置情報を要求しない。
-    現在地ボタンを押した場合だけGPSを利用する。
+ IceMap
+ js/app.js
+
+ ----------------------------------------------------------------------
+
+ IceMap Version1
+ エントリーポイントおよびコアロジック
+
+ 夏を快適に歩くためのマップ（危険を煽らない。アイス・給水・休憩・AEDを検索）
+
+ ----------------------------------------------------------------------
+
+ 開発方針・設計ルール
+
+ ・1関数1責務を徹底
+ ・コメント規約の遵守
+ ・危険色を避け、水色・青・アイスカラーを中心にしたデザイン
+ ・iOS / Androidの自動マップアプリ判定
+
 ======================================================================*/
 
 "use strict";
 
 /*======================================================================
-    定数
+    定数定義
 ======================================================================*/
 
 const APP_NAME = "IceMap";
 const APP_VERSION = "1.1.0";
 
-const DEFAULT_POSITION = Object.freeze({
-    lat: 35.681236,
-    lng: 139.767125
-});
+// デフォルト初期位置（東京駅：デモ・プライバシー配慮）
+const DEFAULT_LAT = 35.681236;
+const DEFAULT_LNG = 139.767125;
+const DEFAULT_ZOOM = 16;
 
-const DEFAULT_LOCATION_LABEL =
-    "東京駅周辺（現在地ボタンで変更）";
+// 検索・位置情報設定
+const SEARCH_RADIUS = 800;
+const LOCATION_TIMEOUT = 8000;
+const LOCATION_MAX_AGE = 300000;
+const OVERPASS_REQUEST_TIMEOUT = 6000;
+const OVERPASS_QUERY_TIMEOUT = 12;
+const OVERPASS_RESULT_LIMIT = 60;
 
-const INITIAL_ZOOM = 14;
-const CURRENT_LOCATION_ZOOM = 16;
-const FACILITY_ZOOM = 17;
-const SEARCH_RADIUS_METERS = 1000;
-
-/*
- * ブラウザ標準のtimeoutだけに依存せず、こちらでも停止する。
- * watchPositionを利用し、完了・失敗・時間切れ時にclearWatchする。
- */
-const LOCATION_BROWSER_TIMEOUT_MS = 10000;
-const LOCATION_HARD_TIMEOUT_MS = 12000;
-const LOCATION_MAX_AGE_MS = 300000;
-
-const OVERPASS_API_URL =
-    "https://overpass-api.de/api/interpreter";
-
-const OVERPASS_TIMEOUT_MS = 22000;
-
-const FACILITY_CATEGORIES = Object.freeze({
-    ice: Object.freeze({
-        label: "アイス",
-        icon: "🍦"
-    }),
-
-    drink: Object.freeze({
-        label: "給水",
-        icon: "🥤"
-    }),
-
-    rest: Object.freeze({
-        label: "休憩",
-        icon: "🌳"
-    }),
-
-    toilet: Object.freeze({
-        label: "トイレ",
-        icon: "🚻"
-    }),
-
-    aed: Object.freeze({
-        label: "AED",
-        icon: "❤️"
-    })
-});
+// 公開Overpass API。短い上限時間で順番にフォールバックする。
+const OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter"
+];
 
 /*======================================================================
-    アプリ状態
+    グローバル状態変数
 ======================================================================*/
 
+// Leaflet Map インスタンス
 let map = null;
+
+// レスポンシブ表示後にLeafletの描画サイズを同期する
+let mapResizeObserver = null;
+
+// 現在地マーカーおよび精度円
 let userMarker = null;
 let accuracyCircle = null;
+
+// 現在地座標データ { lat, lng, accuracy }
 let currentPosition = null;
+
+// 全取得施設データ一覧
 let facilities = [];
+
+// マップ上の Leaflet Marker インスタンス一覧
 let facilityMarkers = [];
-let selectedFacility = null;
+
+// 現在適用中のフィルター ('all', 'ice', 'drink', 'park', 'toilet', 'aed')
 let activeFilter = "all";
-let toastTimer = null;
-let lastFocusedElement = null;
-let isLocating = false;
+
+// GPS自動追従フラグ
+let followUser = true;
+
+// 初回位置情報取得完了フラグ
+let locationInitialized = false;
+
+// 施設取得の多重実行防止
+let facilitiesLoading = false;
+
 
 /*======================================================================
-    DOM参照
+    アプリ初期化エントリーポイント
 ======================================================================*/
-
-const elements = {
-    map:
-        document.getElementById("map"),
-
-    currentLocationName:
-        document.getElementById("currentLocationName"),
-
-    filterBar:
-        document.getElementById("filterBar"),
-
-    currentLocationBtn:
-        document.getElementById("currentLocationBtn"),
-
-    sheet:
-        document.getElementById("sheet"),
-
-    sheetHandle:
-        document.getElementById("sheetHandle"),
-
-    spotCount:
-        document.getElementById("spotCount"),
-
-    messageArea:
-        document.getElementById("messageArea"),
-
-    cardList:
-        document.getElementById("cardList"),
-
-    toast:
-        document.getElementById("toast"),
-
-    facilityModal:
-        document.getElementById("facilityModal"),
-
-    facilityDetail:
-        document.getElementById("facilityDetail"),
-
-    startNavigationBtn:
-        document.getElementById("startNavigationBtn"),
-
-    facilityCloseBtn:
-        document.getElementById("facilityCloseBtn"),
-
-    loadingScreen:
-        document.getElementById("loadingScreen"),
-
-    loadingTitle:
-        document.getElementById("loadingTitle"),
-
-    loadingMessage:
-        document.getElementById("loadingMessage")
-};
-
-/*======================================================================
-    起動
-======================================================================*/
-
-if (document.readyState === "loading") {
-    document.addEventListener(
-        "DOMContentLoaded",
-        initApp,
-        { once: true }
-    );
-} else {
-    initApp();
-}
-
 /**
- * 起動時にはGPSを要求しない。
- * 東京駅を初期地点として、地図と施設だけを読み込む。
+ * 役割: アプリの非同期初期化フローを制御する
+ * Version: 1.0.0
+ * 処理内容: initMap -> initializeLocation -> loadFacilities -> createFacilityMarkers -> createFacilityCards -> registerEvents
+ * 注意事項: 全体の親となるエントリーポイント。DOMの読み込み完了後に実行される。
  */
+document.addEventListener("DOMContentLoaded", initApp);
+
 async function initApp() {
-    console.info(`${APP_NAME} ${APP_VERSION}`);
+    console.group(`${APP_NAME} v${APP_VERSION}`);
+    console.log("[IceMap] Initializing application...");
 
     try {
-        validateRequiredElements();
-        initMap();
+        await initMap();
+        updateHeatStatus();
+
+        // 通信待ちの前に操作可能にする。
         registerEvents();
+        await initializeLocation();
+        showLoading(false);
 
-        elements.currentLocationName.textContent =
-            DEFAULT_LOCATION_LABEL;
-
-        setLoadingState(
-            true,
-            "周辺スポットを探しています",
-            "初期地点周辺を読み込んでいます。"
-        );
-
+        // 地図は表示したまま、施設を段階的に取得する。
         await loadFacilities();
-        renderFacilities();
+        console.log("[IceMap] Application successfully initialized.");
     } catch (error) {
-        console.error(
-            "[IceMap] 初期化に失敗しました。",
-            error
-        );
-
-        showMessage(
-            "アプリを起動できませんでした。" +
-            "ページを再読み込みしてください。"
-        );
-
-        showToast(
-            "IceMapの起動に失敗しました。"
-        );
+        console.error("[IceMap] Critical initialization error:", error);
+        showLoading(false);
+        showToast("初期化中にエラーが発生しました。");
     } finally {
-        setLoadingState(false);
+        console.groupEnd();
     }
 }
 
-/**
- * HTMLとJSの不一致を早い段階で検出する。
- */
-function validateRequiredElements() {
-    const missingKeys = Object.entries(elements)
-        .filter(([, element]) => !element)
-        .map(([key]) => key);
-
-    if (missingKeys.length > 0) {
-        throw new Error(
-            `必要なHTML要素がありません: ${missingKeys.join(", ")}`
-        );
-    }
-}
 
 /*======================================================================
     地図初期化
 ======================================================================*/
+/**
+ * 役割: Leafletマップおよびベースタイルの初期化のみを行う
+ * Version: 1.0.0
+ * 処理内容: Leaflet生成、初期表示(東京駅)、OSMタイルのロード、ズーム・スケールコントロール追加
+ * 注意事項: 位置情報取得やAPI呼び出しはこの関数内で行わないこと。
+ */
+async function initMap() {
+    console.log("[IceMap] Creating map instance...");
 
-function initMap() {
-    if (typeof L === "undefined") {
-        throw new Error(
-            "Leafletを読み込めませんでした。"
-        );
-    }
-
-    map = L.map(elements.map, {
+    //----------------------------------------------------------
+    // Leafletマップ作成
+    //----------------------------------------------------------
+    map = L.map("map", {
         zoomControl: false,
         preferCanvas: true
     });
 
-    map.setView(
-        [
-            DEFAULT_POSITION.lat,
-            DEFAULT_POSITION.lng
-        ],
-        INITIAL_ZOOM
-    );
+    //----------------------------------------------------------
+    // 初期表示位置 (東京駅)
+    //----------------------------------------------------------
+    map.setView([DEFAULT_LAT, DEFAULT_LNG], 12);
 
-    L.tileLayer(
-        "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",
-        {
-            minZoom: 4,
-            maxZoom: 20,
-            attribution:
-                "&copy; OpenStreetMap contributors"
-        }
-    ).addTo(map);
-
-    L.control.zoom({
-        position: "bottomright"
+    //----------------------------------------------------------
+    // OpenStreetMap タイルレイヤー
+    //----------------------------------------------------------
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        minZoom: 4,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
     }).addTo(map);
 
-    L.control.scale({
-        imperial: false
-    }).addTo(map);
+    //----------------------------------------------------------
+    // ズームコントロール & 縮尺コントロール
+    //----------------------------------------------------------
+    L.control.zoom({ position: "bottomright" }).addTo(map);
+    L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
 
-    map.on(
-        "click",
-        closeFacilityDetail
-    );
+    //----------------------------------------------------------
+    // 地図操作時のイベント登録
+    //----------------------------------------------------------
+    map.on("dragstart", () => {
+        followUser = false;
+    });
+
+registerMapResizeHandling();
+    scheduleMapResize(0);
+    scheduleMapResize(300);
+
+    console.log("[IceMap] Map initialized.");
+}
+
+
+/**
+ * Leafletが古い画面幅を保持しないよう、実際のコンテナ寸法へ再同期する。
+ */
+function scheduleMapResize(delay = 80) {
+    if (!map) return;
+    setTimeout(() => {
+        map.invalidateSize({ pan: false, debounceMoveend: true });
+    }, delay);
+}
+
+function registerMapResizeHandling() {
+    const mapElement = document.getElementById("map");
+    if (!mapElement) return;
+
+    window.addEventListener("resize", () => scheduleMapResize());
+    window.addEventListener("orientationchange", () => scheduleMapResize(250));
+    window.visualViewport?.addEventListener("resize", () => scheduleMapResize());
+
+    if ("ResizeObserver" in window) {
+        mapResizeObserver = new ResizeObserver(() => scheduleMapResize());
+        mapResizeObserver.observe(mapElement);
+    }
 }
 
 /*======================================================================
-    位置情報
+    現在位置取得
 ======================================================================*/
-
 /**
- * 現在地ボタンが押された時だけ呼ぶ。
- *
- * watchPositionを一回取得用途で使い、
- * 完了・失敗・時間切れ時には必ずclearWatchする。
+ * 役割: Geolocation APIを利用して現在位置を取得する
+ * Version: 1.0.0
+ * 処理内容: getCurrentPositionの実行、currentPosition変数の更新、マーカー更新とカメラ移動の呼び出し
+ * 注意事項: watchPositionは使用せず1回のみ取得する。取得失敗時は東京駅表示のまま運用可能とする。
  */
-function requestCurrentPosition() {
-    if (!navigator.geolocation) {
-        showToast(
-            "この端末では位置情報を利用できません。"
-        );
+async function initializeLocation() {
+    console.log("[IceMap] Requesting current location...");
+    showLoading(true, "現在地を取得しています...");
 
-        return Promise.resolve(null);
+    if (!navigator.geolocation) {
+        console.warn("[IceMap] Geolocation API is not supported.");
+        currentPosition = { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 100 };
+        updateLocationHeaderName("東京駅 (基準点)");
+        updateUserMarker();
+        moveToCurrentLocation();
+        showToast("位置情報に対応していないため、標準位置を表示します。");
+        showLoading(false);
+        return;
     }
 
     return new Promise((resolve) => {
-        let settled = false;
-        let watchId = null;
-        let hardTimeoutId = null;
+        navigator.geolocation.getCurrentPosition(
+            // 成功時
+            (position) => {
+                currentPosition = {
+                    lat: position.coords.latitude,
+                    lng: position.coords.longitude,
+                    accuracy: position.coords.accuracy
+                };
+                locationInitialized = true;
+                followUser = true;
 
-        const finish = (result) => {
-            if (settled) {
-                return;
-            }
+                console.log("[IceMap] Current location acquired:", currentPosition);
 
-            settled = true;
+                // UI表記更新
+                updateLocationHeaderName("現在地周辺");
 
-            if (hardTimeoutId !== null) {
-                window.clearTimeout(
-                    hardTimeoutId
-                );
-            }
+                // マーカー描画とカメラ移動
+                updateUserMarker();
+                moveToCurrentLocation();
 
-            if (watchId !== null) {
-                navigator.geolocation.clearWatch(
-                    watchId
-                );
-            }
-
-            resolve(result);
-        };
-
-        /*
-         * ブラウザの許可画面を放置した場合でも、
-         * アプリ側は12秒で待機を打ち切る。
-         */
-        hardTimeoutId = window.setTimeout(
-            () => {
-                showToast(
-                    "現在地の確認を中止しました。"
-                );
-
-                finish(null);
+                showLoading(false);
+                resolve();
             },
-            LOCATION_HARD_TIMEOUT_MS
+            // エラー時
+            (error) => {
+                console.warn("[IceMap] Geolocation failed:", error.code, error.message);
+                updateLocationHeaderName("東京駅 (基準点)");
+
+                // デフォルト座標を基準位置にセット
+                currentPosition = {
+                    lat: DEFAULT_LAT,
+                    lng: DEFAULT_LNG,
+                    accuracy: 100
+                };
+
+                switch (error.code) {
+                    case error.PERMISSION_DENIED:
+                        showToast("位置情報の利用が許可されませんでした。標準位置を表示します。");
+                        break;
+                    case error.POSITION_UNAVAILABLE:
+                        showToast("現在地を取得できませんでした。標準位置を表示します。");
+                        break;
+                    case error.TIMEOUT:
+                        showToast("位置情報の取得がタイムアウトしました。");
+                        break;
+                    default:
+                        showToast("位置情報を取得できませんでした。");
+                        break;
+                }
+
+                updateUserMarker();
+                showLoading(false);
+                resolve();
+            },
+            // オプション
+            {
+                enableHighAccuracy: true,
+                timeout: LOCATION_TIMEOUT,
+                maximumAge: LOCATION_MAX_AGE
+            }
         );
-
-        try {
-            watchId =
-                navigator.geolocation.watchPosition(
-                    (position) => {
-                        finish({
-                            lat:
-                                position.coords.latitude,
-
-                            lng:
-                                position.coords.longitude,
-
-                            accuracy:
-                                Number.isFinite(
-                                    position.coords.accuracy
-                                )
-                                    ? position.coords.accuracy
-                                    : 0
-                        });
-                    },
-
-                    (error) => {
-                        handleLocationError(error);
-                        finish(null);
-                    },
-
-                    {
-                        enableHighAccuracy: true,
-
-                        timeout:
-                            LOCATION_BROWSER_TIMEOUT_MS,
-
-                        maximumAge:
-                            LOCATION_MAX_AGE_MS
-                    }
-                );
-        } catch (error) {
-            console.error(
-                "[IceMap] 位置情報要求に失敗しました。",
-                error
-            );
-
-            showToast(
-                "現在地を取得できませんでした。"
-            );
-
-            finish(null);
-        }
     });
 }
 
-function handleLocationError(error) {
-    const messages = {
-        1:
-            "位置情報が許可されませんでした。",
-
-        2:
-            "現在地を取得できませんでした。",
-
-        3:
-            "現在地の取得が時間切れになりました。"
-    };
-
-    showToast(
-        messages[error.code] ||
-        "現在地を取得できませんでした。"
-    );
-}
-
-function updateUserMarker() {
-    if (!map || !currentPosition) {
-        return;
-    }
-
-    const latLng = [
-        currentPosition.lat,
-        currentPosition.lng
-    ];
-
-    if (!userMarker) {
-        const icon = L.divIcon({
-            className:
-                "markerShell",
-
-            html:
-                '<div class="userMarker" aria-hidden="true"></div>',
-
-            iconSize:
-                [34, 34],
-
-            iconAnchor:
-                [17, 17]
-        });
-
-        userMarker = L.marker(
-            latLng,
-            {
-                icon,
-                title: "現在地",
-                zIndexOffset: 1000
-            }
-        )
-            .bindTooltip("現在地")
-            .addTo(map);
-    } else {
-        userMarker.setLatLng(
-            latLng
-        );
-    }
-
-    const accuracy = Math.max(
-        0,
-        currentPosition.accuracy || 0
-    );
-
-    if (!accuracyCircle) {
-        accuracyCircle = L.circle(
-            latLng,
-            {
-                radius: accuracy,
-                color: "#168cff",
-                weight: 1,
-                fillColor: "#49b7ff",
-                fillOpacity: 0.12,
-                interactive: false
-            }
-        ).addTo(map);
-    } else {
-        accuracyCircle.setLatLng(
-            latLng
-        );
-
-        accuracyCircle.setRadius(
-            accuracy
-        );
-    }
-}
-
-function moveToCurrentLocation() {
-    if (!map || !currentPosition) {
-        return;
-    }
-
-    map.flyTo(
-        [
-            currentPosition.lat,
-            currentPosition.lng
-        ],
-
-        Math.max(
-            map.getZoom(),
-            CURRENT_LOCATION_ZOOM
-        ),
-
-        {
-            animate: true,
-            duration: 0.8
-        }
-    );
-}
 
 /*======================================================================
-    現在地ボタン
+    現在地マーカー更新
 ======================================================================*/
+/**
+ * 役割: 現在地を示す青色マーカーおよび精度半径円を描画・更新する
+ * Version: 1.0.0
+ * 処理内容: userMarkerおよびaccuracyCircleの生成またはsetLatLng
+ * 注意事項: 地図移動やAPI通信は行わない描画専用関数。
+ */
+function updateUserMarker() {
+    if (!currentPosition || !map) return;
 
-async function handleCurrentLocationClick() {
-    if (isLocating) {
-        showToast(
-            "現在地を確認しています。"
-        );
+    const latlng = [currentPosition.lat, currentPosition.lng];
 
-        return;
+    //----------------------------------------------------------
+    // 現在地マーカー生成・更新
+    //----------------------------------------------------------
+    if (!userMarker) {
+        userMarker = L.circleMarker(latlng, {
+            radius: 9,
+            color: "#ffffff",
+            weight: 3,
+            fillColor: "#0088ff",
+            fillOpacity: 1
+        }).addTo(map);
+
+        userMarker.bindPopup("<strong>📍 現在地</strong>");
+    } else {
+        userMarker.setLatLng(latlng);
     }
 
-    /*
-     * すでに取得済みなら、
-     * 再取得せず現在地へ地図を戻す。
-     */
-    if (currentPosition) {
-        moveToCurrentLocation();
-
-        showToast(
-            "現在地へ移動しました。"
-        );
-
-        return;
-    }
-
-    isLocating = true;
-    setLocationButtonBusy(true);
-
-    setLoadingState(
-        true,
-        "現在地を確認しています",
-        "位置情報の許可を選択してください。"
-    );
-
-    try {
-        const position =
-            await requestCurrentPosition();
-
-        if (!position) {
-            return;
-        }
-
-        currentPosition = position;
-
-        updateUserMarker();
-        moveToCurrentLocation();
-
-        elements.currentLocationName.textContent =
-            "現在地周辺";
-
-        setLoadingState(
-            true,
-            "周辺スポットを探しています",
-            "現在地の近くを検索しています。"
-        );
-
-        await loadFacilities();
-        renderFacilities();
-
-        showToast(
-            "現在地周辺を表示しました。"
-        );
-    } catch (error) {
-        console.error(
-            "[IceMap] 現在地周辺の更新に失敗しました。",
-            error
-        );
-
-        showToast(
-            "現在地周辺を読み込めませんでした。"
-        );
-    } finally {
-        isLocating = false;
-
-        setLocationButtonBusy(false);
-        setLoadingState(false);
+    //----------------------------------------------------------
+    // GPS精度円生成・更新
+    //----------------------------------------------------------
+    if (!accuracyCircle) {
+        accuracyCircle = L.circle(latlng, {
+            radius: currentPosition.accuracy || 50,
+            color: "#0088ff",
+            weight: 1,
+            fillColor: "#0088ff",
+            fillOpacity: 0.15
+        }).addTo(map);
+    } else {
+        accuracyCircle.setLatLng(latlng);
+        accuracyCircle.setRadius(currentPosition.accuracy || 50);
     }
 }
 
-function setLocationButtonBusy(isBusy) {
-    elements.currentLocationBtn.disabled =
-        isBusy;
-
-    elements.currentLocationBtn.setAttribute(
-        "aria-busy",
-        String(isBusy)
-    );
-
-    elements.currentLocationBtn.title =
-        isBusy
-            ? "現在地を確認しています"
-            : "現在地を取得して周辺を検索";
-}
 
 /*======================================================================
-    施設取得
+    現在地へカメラ移動
+======================================================================*/
+/**
+ * 役割: 地図のカメラを現在地座標へアニメーション移動する
+ * Version: 1.0.0
+ * 処理内容: map.flyTo の実行
+ * 注意事項: カメラ移動専用関数。
+ */
+function moveToCurrentLocation() {
+    if (!currentPosition || !map) return;
+
+    followUser = true;
+    map.invalidateSize({ pan: false });
+    map.flyTo([currentPosition.lat, currentPosition.lng], DEFAULT_ZOOM, {
+        animate: true,
+        duration: 1.2
+    });
+}
+
+
+/*======================================================================
+    施設データ取得 (Overpass API)
 ======================================================================*/
 
 async function loadFacilities() {
-    const center =
-        getSearchCenter();
+    if (!currentPosition || facilitiesLoading) return;
 
-    const query =
-        buildOverpassQuery(center);
+    facilitiesLoading = true;
+    const lat = currentPosition.lat;
+    const lng = currentPosition.lng;
 
-    clearMessage();
+    clearFacilityDisplay("近くのアイス販売店を検索中…");
 
     try {
-        const data =
-            await fetchOverpassData(query);
+        // 主機能を先に軽いクエリで取得し、成功時点ですぐ描画する。
+        const iceData = await fetchOverpass(buildIceQuery(lat, lng));
+        if (iceData) {
+            mergeFacilities(normalizeFacilities(iceData.elements, lat, lng));
+            renderFacilities();
+            const iceCount = facilities.filter((facility) => facility.category === "ice").length;
+            setFacilityMessage(`アイス販売候補 ${iceCount}件。給水・休憩・AEDも検索中…`);
+        } else {
+            setFacilityMessage("アイス情報の取得に時間がかかっています。補助情報を検索中…", "warning");
+        }
 
-        facilities =
-            (data.elements || [])
-                .map((element) => {
-                    return normalizeFacility(
-                        element,
-                        center
-                    );
-                })
-                .filter(Boolean)
-                .sort((a, b) => {
-                    return (
-                        a.distanceMeters -
-                        b.distanceMeters
-                    );
-                });
+        // 補助カテゴリは後から追加し、主機能の表示を待たせない。
+        const supportData = await fetchOverpass(buildSupportQuery(lat, lng));
+        if (supportData) {
+            mergeFacilities(normalizeFacilities(supportData.elements, lat, lng));
+            renderFacilities();
+        }
 
         if (facilities.length === 0) {
-            showMessage(
-                "この周辺ではスポットを見つけられませんでした。"
-            );
+            renderFacilities();
+            setFacilityMessage("施設情報を取得できませんでした。現在地ボタンで再検索できます。", "warning");
+            showToast("施設情報の取得がタイムアウトしました。");
+        } else if (!supportData) {
+            setFacilityMessage("アイス情報を表示中。補助情報の取得はタイムアウトしました。", "warning");
+        } else {
+            setFacilityMessage("");
         }
-    } catch (error) {
-        facilities = [];
-
-        console.error(
-            "[IceMap] 施設の取得に失敗しました。",
-            error
-        );
-
-        showMessage(
-            "周辺スポットを取得できませんでした。" +
-            "通信状態を確認して、再読み込みしてください。"
-        );
-
-        showToast(
-            "スポットの取得に失敗しました。"
-        );
+    } finally {
+        facilitiesLoading = false;
     }
 }
 
-async function fetchOverpassData(query) {
-    const controller =
-        new AbortController();
+function buildIceQuery(lat, lng) {
+    return `
+[out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
+(
+  nwr["shop"="convenience"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="supermarket"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["amenity"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+);
+out center ${OVERPASS_RESULT_LIMIT};
+    `.trim();
+}
 
-    const timeoutId =
-        window.setTimeout(
-            () => {
-                controller.abort();
-            },
-            OVERPASS_TIMEOUT_MS
-        );
+function buildSupportQuery(lat, lng) {
+    return `
+[out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
+(
+  nwr["amenity"="drinking_water"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"drinks|water"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["leisure"="park"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["amenity"="toilets"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["emergency"="defibrillator"](around:${SEARCH_RADIUS},${lat},${lng});
+);
+out center ${OVERPASS_RESULT_LIMIT};
+    `.trim();
+}
+
+async function fetchOverpass(query) {
+    // 公開ミラーを同時に試し、最初に成功した応答だけを使う。
+    // 成功後は残りを中断するため、遅いミラーのタイムアウトを待たない。
+    const groupController = new AbortController();
 
     try {
-        const response =
-            await fetch(
-                OVERPASS_API_URL,
-                {
-                    method: "POST",
+        return await Promise.any(
+            OVERPASS_ENDPOINTS.map((endpoint) =>
+                requestOverpass(endpoint, query, groupController.signal)
+            )
+        );
+    } catch (error) {
+        console.warn("[IceMap] All Overpass endpoints failed.", error);
+        return null;
+    } finally {
+        groupController.abort();
+    }
+}
 
-                    headers: {
-                        "Content-Type":
-                            "application/x-www-form-urlencoded; charset=UTF-8"
-                    },
+async function requestOverpass(endpoint, query, groupSignal) {
+    const controller = new AbortController();
+    const abortFromGroup = () => controller.abort();
+    groupSignal.addEventListener("abort", abortFromGroup, { once: true });
+    const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT);
 
-                    body:
-                        `data=${encodeURIComponent(query)}`,
-
-                    signal:
-                        controller.signal
-                }
-            );
+    try {
+        console.log(`[IceMap] Trying endpoint: ${endpoint}`);
+        const response = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+            body: "data=" + encodeURIComponent(query),
+            signal: controller.signal,
+            cache: "no-store",
+            credentials: "omit"
+        });
 
         if (!response.ok) {
-            throw new Error(
-                `Overpass API HTTP ${response.status}`
-            );
+            throw new Error(`HTTP ${response.status}`);
         }
 
-        return await response.json();
+        const data = await response.json();
+        if (!Array.isArray(data.elements)) {
+            throw new Error("Invalid Overpass response");
+        }
+        return data;
     } catch (error) {
-        if (error.name === "AbortError") {
-            throw new Error(
-                "Overpass APIの応答が時間切れになりました。"
-            );
+        if (!groupSignal.aborted) {
+            const reason = error.name === "AbortError" ? "timeout" : error.message;
+            console.warn(`[IceMap] Endpoint failed (${reason}): ${endpoint}`);
         }
-
         throw error;
     } finally {
-        window.clearTimeout(
-            timeoutId
-        );
+        clearTimeout(timeoutId);
+        groupSignal.removeEventListener("abort", abortFromGroup);
     }
 }
+function normalizeFacilities(elements = [], originLat, originLng) {
+    return elements.map((element) => {
+        const facilityLat = element.lat ?? element.center?.lat;
+        const facilityLng = element.lon ?? element.center?.lon;
+        const tags = element.tags || {};
+        const category = determineCategory(tags);
+        const distance = calculateDistance(originLat, originLng, facilityLat, facilityLng);
 
-function getSearchCenter() {
-    if (currentPosition) {
         return {
-            lat: currentPosition.lat,
-            lng: currentPosition.lng
+            id: `${element.type}-${element.id}`,
+            lat: facilityLat,
+            lng: facilityLng,
+            tags,
+            category: category.key,
+            categoryName: category.name,
+            icon: category.icon,
+            color: category.color,
+            name: tags.name || tags.operator || `${category.name} (名称未登録)`,
+            distance,
+            walkMinutes: Math.max(1, Math.round(distance / 80))
         };
-    }
-
-    const center =
-        map.getCenter();
-
-    return {
-        lat: center.lat,
-        lng: center.lng
-    };
-}
-
-function buildOverpassQuery(center) {
-    const around =
-        `around:${SEARCH_RADIUS_METERS},` +
-        `${center.lat},${center.lng}`;
-
-    return `
-[out:json][timeout:25];
-(
-  nwr["shop"="convenience"](${around});
-  nwr["shop"="ice_cream"](${around});
-  nwr["amenity"="ice_cream"](${around});
-  nwr["amenity"="drinking_water"](${around});
-  node["amenity"="vending_machine"]["vending"~"drinks|water|ice_cream"](${around});
-  nwr["leisure"="park"](${around});
-  node["amenity"="bench"](${around});
-  nwr["amenity"="shelter"](${around});
-  nwr["shelter_type"="picnic_shelter"](${around});
-  nwr["amenity"="toilets"](${around});
-  node["emergency"="defibrillator"](${around});
-);
-out center tags;
-`;
-}
-
-function normalizeFacility(
-    element,
-    center
-) {
-    const lat =
-        element.lat ??
-        element.center?.lat;
-
-    const lng =
-        element.lon ??
-        element.center?.lon;
-
-    if (
-        !Number.isFinite(lat) ||
-        !Number.isFinite(lng)
-    ) {
-        return null;
-    }
-
-    const tags =
-        element.tags || {};
-
-    const categories =
-        detectFacilityCategories(tags);
-
-    if (categories.length === 0) {
-        return null;
-    }
-
-    const kind =
-        detectFacilityKind(tags);
-
-    return {
-        id:
-            `${element.type}-${element.id}`,
-
-        lat,
-        lng,
-
-        name:
-            tags.name ||
-            tags.brand ||
-            tags.operator ||
-            kind.label,
-
-        kindLabel:
-            kind.label,
-
-        icon:
-            kind.icon,
-
-        styleKey:
-            kind.styleKey,
-
-        categories,
-
-        address:
-            createAddress(tags),
-
-        openingHours:
-            tags.opening_hours || "",
-
-        distanceMeters:
-            calculateDistanceMeters(
-                center.lat,
-                center.lng,
-                lat,
-                lng
-            ),
-
-        tags
-    };
-}
-
-function detectFacilityCategories(tags) {
-    const categories = [];
-    const vending = tags.vending || "";
-
-    if (
-        tags.shop === "convenience" ||
-        tags.shop === "ice_cream" ||
-        tags.amenity === "ice_cream" ||
-        /ice_cream/.test(vending)
-    ) {
-        categories.push("ice");
-    }
-
-    if (
-        tags.shop === "convenience" ||
-        tags.amenity === "drinking_water" ||
-        (
-            tags.amenity === "vending_machine" &&
-            /drinks|water/.test(vending)
-        )
-    ) {
-        categories.push("drink");
-    }
-
-    if (
-        tags.leisure === "park" ||
-        tags.amenity === "bench" ||
-        tags.amenity === "shelter" ||
-        tags.shelter_type === "picnic_shelter"
-    ) {
-        categories.push("rest");
-    }
-
-    if (tags.amenity === "toilets") {
-        categories.push("toilet");
-    }
-
-    if (tags.emergency === "defibrillator") {
-        categories.push("aed");
-    }
-
-    return [
-        ...new Set(categories)
-    ];
-}
-
-function detectFacilityKind(tags) {
-    if (
-        tags.emergency ===
-        "defibrillator"
-    ) {
-        return {
-            label: "AED",
-            icon: "❤️",
-            styleKey: "aed"
-        };
-    }
-
-    if (
-        tags.amenity ===
-        "toilets"
-    ) {
-        return {
-            label: "トイレ",
-            icon: "🚻",
-            styleKey: "toilet"
-        };
-    }
-
-    if (
-        tags.shop === "ice_cream" ||
-        tags.amenity === "ice_cream"
-    ) {
-        return {
-            label: "アイス店",
-            icon: "🍦",
-            styleKey: "ice"
-        };
-    }
-
-    if (
-        tags.shop ===
-        "convenience"
-    ) {
-        return {
-            label: "コンビニ",
-            icon: "🏪",
-            styleKey: "convenience"
-        };
-    }
-
-    if (
-        tags.amenity ===
-        "drinking_water"
-    ) {
-        return {
-            label: "給水所",
-            icon: "🚰",
-            styleKey: "drink"
-        };
-    }
-
-    if (
-        tags.amenity ===
-        "vending_machine"
-    ) {
-        return {
-            label: "飲料自販機",
-            icon: "🥤",
-            styleKey: "drink"
-        };
-    }
-
-    if (
-        tags.amenity ===
-        "bench"
-    ) {
-        return {
-            label: "ベンチ",
-            icon: "🪑",
-            styleKey: "park"
-        };
-    }
-
-    if (
-        tags.amenity === "shelter" ||
-        tags.shelter_type ===
-            "picnic_shelter"
-    ) {
-        return {
-            label: "東屋・休憩所",
-            icon: "⛱️",
-            styleKey: "park"
-        };
-    }
-
-    return {
-        label: "公園",
-        icon: "🌳",
-        styleKey: "park"
-    };
-}
-
-function createAddress(tags) {
-    if (tags["addr:full"]) {
-        return tags["addr:full"];
-    }
-
-    return [
-        tags["addr:province"],
-        tags["addr:city"],
-        tags["addr:suburb"],
-        tags["addr:quarter"],
-        tags["addr:street"],
-        tags["addr:housenumber"]
-    ]
-        .filter(Boolean)
-        .join("");
-}
-
-function calculateDistanceMeters(
-    lat1,
-    lng1,
-    lat2,
-    lng2
-) {
-    const earthRadius =
-        6371000;
-
-    const toRadians =
-        (degrees) => {
-            return (
-                degrees *
-                Math.PI /
-                180
-            );
-        };
-
-    const deltaLat =
-        toRadians(lat2 - lat1);
-
-    const deltaLng =
-        toRadians(lng2 - lng1);
-
-    const a =
-        Math.sin(deltaLat / 2) ** 2 +
-        Math.cos(toRadians(lat1)) *
-        Math.cos(toRadians(lat2)) *
-        Math.sin(deltaLng / 2) ** 2;
-
-    return Math.round(
-        earthRadius *
-        2 *
-        Math.atan2(
-            Math.sqrt(a),
-            Math.sqrt(1 - a)
-        )
+    }).filter((facility) =>
+        Number.isFinite(facility.lat) &&
+        Number.isFinite(facility.lng) &&
+        Number.isFinite(facility.distance)
     );
 }
 
-/*======================================================================
-    表示対象
-======================================================================*/
-
-function getVisibleFacilities() {
-    if (activeFilter === "all") {
-        return facilities;
-    }
-
-    return facilities.filter(
-        (facility) => {
-            return facility.categories.includes(
-                activeFilter
-            );
-        }
-    );
+function mergeFacilities(nextFacilities) {
+    const facilityMap = new Map(facilities.map((facility) => [facility.id, facility]));
+    nextFacilities.forEach((facility) => facilityMap.set(facility.id, facility));
+    facilities = Array.from(facilityMap.values()).sort((a, b) => a.distance - b.distance);
 }
 
 function renderFacilities() {
@@ -1025,827 +532,477 @@ function renderFacilities() {
     createFacilityCards();
 }
 
-/*======================================================================
-    マーカー
-======================================================================*/
-
-function createFacilityMarkers() {
-    facilityMarkers.forEach(
-        (marker) => {
-            marker.remove();
-        }
-    );
-
+function clearFacilityDisplay(message) {
+    facilities = [];
+    facilityMarkers.forEach((marker) => map?.removeLayer(marker));
     facilityMarkers = [];
 
-    getVisibleFacilities().forEach(
-        (facility) => {
-            const icon =
-                L.divIcon({
-                    className:
-                        "markerShell",
-
-                    html:
-                        `<div ` +
-                        `class="facilityMarker marker-${facility.styleKey}" ` +
-                        `aria-hidden="true">` +
-                        `${facility.icon}` +
-                        `</div>`,
-
-                    iconSize:
-                        [56, 56],
-
-                    iconAnchor:
-                        [28, 50],
-
-                    popupAnchor:
-                        [0, -48]
-                });
-
-            const marker =
-                L.marker(
-                    [
-                        facility.lat,
-                        facility.lng
-                    ],
-
-                    {
-                        icon,
-                        title:
-                            facility.name
-                    }
-                ).addTo(map);
-
-            marker.bindTooltip(
-                facility.name,
-                {
-                    direction: "top",
-                    offset: [0, -40]
-                }
-            );
-
-            marker.on(
-                "click",
-                () => {
-                    selectFacility(
-                        facility.id
-                    );
-                }
-            );
-
-            facilityMarkers.push(
-                marker
-            );
-        }
-    );
-}
-
-/*======================================================================
-    カード
-======================================================================*/
-
-function createFacilityCards() {
-    const visibleFacilities =
-        getVisibleFacilities();
-
-    elements.cardList.replaceChildren();
-
-    elements.spotCount.textContent =
-        `${visibleFacilities.length}件`;
-
-    if (
-        visibleFacilities.length === 0
-    ) {
-        const emptyState =
-            document.createElement("div");
-
-        emptyState.className =
-            "emptyState";
-
-        emptyState.innerHTML = `
-            <div class="icon" aria-hidden="true">
-                🧭
+    const listElement = document.getElementById("cardList");
+    const countElement = document.getElementById("spotCount");
+    if (countElement) countElement.textContent = "--";
+    if (listElement) {
+        listElement.innerHTML = `
+            <div class="facility-loading" role="status">
+                <div class="facility-loading-icon">🍦</div>
+                <div>${escapeHtml(message)}</div>
             </div>
-
-            <h3>
-                スポットが見つかりません
-            </h3>
-
-            <p>
-                ${escapeHtml(getActiveFilterLabel())}の登録地点が、
-                この周辺にはありませんでした。
-            </p>
         `;
-
-        elements.cardList.appendChild(
-            emptyState
-        );
-
-        return;
     }
-
-    visibleFacilities.forEach(
-        (facility) => {
-            elements.cardList.appendChild(
-                createFacilityCard(facility)
-            );
-        }
-    );
+    setFacilityMessage(message);
 }
 
-function createFacilityCard(facility) {
-    const card =
-        document.createElement(
-            "article"
-        );
-
-    card.className =
-        `facilityCard type-${facility.styleKey}`;
-
-    card.dataset.facilityId =
-        facility.id;
-
-    const categoryLabels =
-        facility.categories
-            .map((category) => {
-                return (
-                    FACILITY_CATEGORIES[
-                        category
-                    ].label
-                );
-            })
-            .join("・");
-
-    const tagsHtml =
-        facility.categories
-            .map((category) => {
-                const cssClass =
-                    category === "rest"
-                        ? "park"
-                        : category;
-
-                return (
-                    `<span class="tag ${cssClass}">` +
-                    `${escapeHtml(
-                        FACILITY_CATEGORIES[
-                            category
-                        ].label
-                    )}` +
-                    `</span>`
-                );
-            })
-            .join("");
-
-    const addressHtml =
-        facility.address
-            ? (
-                `<div class="cardInfoRow">` +
-                `<span aria-hidden="true">📍</span>` +
-                `<span>${escapeHtml(facility.address)}</span>` +
-                `</div>`
-            )
-            : "";
-
-    const hoursHtml =
-        facility.openingHours
-            ? (
-                `<div class="cardInfoRow">` +
-                `<span aria-hidden="true">🕒</span>` +
-                `<span>${escapeHtml(facility.openingHours)}</span>` +
-                `</div>`
-            )
-            : "";
-
-    card.innerHTML = `
-        <div class="cardHeader">
-            <div class="cardLeft">
-                <div
-                    class="cardIcon"
-                    aria-hidden="true">
-                    ${facility.icon}
-                </div>
-
-                <div class="cardTitle">
-                    <div class="cardCategory">
-                        ${escapeHtml(facility.kindLabel)}
-                        /
-                        ${escapeHtml(categoryLabels)}
-                    </div>
-
-                    <h3 class="cardName">
-                        ${escapeHtml(facility.name)}
-                    </h3>
-                </div>
-            </div>
-
-            <div class="cardDistance">
-                <div class="distance">
-                    ${formatDistance(
-                        facility.distanceMeters
-                    )}
-                </div>
-
-                <div class="walk">
-                    徒歩 約${estimateWalkMinutes(
-                        facility.distanceMeters
-                    )}分
-                </div>
-            </div>
-        </div>
-
-        <div class="cardTags">
-            ${tagsHtml}
-        </div>
-
-        ${
-            addressHtml || hoursHtml
-                ? (
-                    `<div class="cardInfo">` +
-                    `${addressHtml}` +
-                    `${hoursHtml}` +
-                    `</div>`
-                )
-                : ""
-        }
-
-        <div class="cardButtons">
-            <button
-                class="detail"
-                type="button"
-                data-action="detail">
-                地図で見る
-            </button>
-
-            <button
-                class="route"
-                type="button"
-                data-action="navigate">
-                ここへ行く
-            </button>
-        </div>
-    `;
-
-    return card;
+function setFacilityMessage(message, tone = "") {
+    const messageElement = document.getElementById("messageArea");
+    if (!messageElement) return;
+    messageElement.textContent = message;
+    messageElement.dataset.tone = tone;
+}
+/*======================================================================
+    カテゴリ判別ヘルパー
+======================================================================*/
+/**
+ * 役割: OSMタグ情報からカテゴリ・アイコン・カラーを判定する
+ * Version: 1.0.0
+ */
+function determineCategory(tags = {}) {
+    if (tags.emergency === "defibrillator") {
+        return { key: "aed", name: "AED", icon: "❤️", color: "#ff4d4d" };
+    }
+    if (["convenience", "supermarket", "ice_cream"].includes(tags.shop) || tags.amenity === "ice_cream" || (tags.amenity === "vending_machine" && /ice_cream/.test(tags.vending || ""))) {
+        return { key: "ice", name: "アイス販売店", icon: `<img src="images/ice_cream_icon.svg" alt="アイス" style="width: 20px; height: 20px; vertical-align: middle;">`, color: "#00aaff" };
+    }
+    if (tags.amenity === "drinking_water") {
+        return { key: "drink", name: "給水所", icon: "🥤", color: "#00bfff" };
+    }
+    if (tags.amenity === "vending_machine") {
+        return { key: "drink", name: "自販機", icon: "🥤", color: "#33bbff" };
+    }
+    if (tags.leisure === "park" || tags.amenity === "bench" || tags.amenity === "shelter" || tags.building === "gazebo") {
+        return { key: "park", name: "休憩スポット", icon: "🌳", color: "#2ecc71" };
+    }
+    if (tags.amenity === "toilets") {
+        return { key: "toilet", name: "トイレ", icon: "🚻", color: "#9b59b6" };
+    }
+    return { key: "other", name: "スポット", icon: "📍", color: "#3498db" };
 }
 
-function getActiveFilterLabel() {
-    return activeFilter === "all"
-        ? "周辺"
-        : FACILITY_CATEGORIES[
-            activeFilter
-        ].label;
-}
 
 /*======================================================================
-    イベント
+    距離計算ヘルパー (ヒュベニの公式 / Haversine)
 ======================================================================*/
-
-function registerEvents() {
-    elements.currentLocationBtn
-        .addEventListener(
-            "click",
-            handleCurrentLocationClick
-        );
-
-    elements.filterBar
-        .addEventListener(
-            "click",
-            handleFilterClick
-        );
-
-    elements.cardList
-        .addEventListener(
-            "click",
-            handleCardListClick
-        );
-
-    elements.sheetHandle
-        .addEventListener(
-            "click",
-            toggleSheet
-        );
-
-    elements.startNavigationBtn
-        .addEventListener(
-            "click",
-            handleNavigationClick
-        );
-
-    elements.facilityCloseBtn
-        .addEventListener(
-            "click",
-            closeFacilityDetail
-        );
-
-    elements.facilityModal
-        .addEventListener(
-            "click",
-            handleModalBackdropClick
-        );
-
-    document.addEventListener(
-        "keydown",
-        handleDocumentKeydown
-    );
+/**
+ * 役割: 2点間の緯度経度から直線距離(メートル)を算出する
+ * Version: 1.0.0
+ */
+function calculateDistance(lat1, lon1, lat2, lon2) {
+    const R = 6371000; // 地球の半径 (m)
+    const dLat = ((lat2 - lat1) * Math.PI) / 180;
+    const dLon = ((lon2 - lon1) * Math.PI) / 180;
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos((lat1 * Math.PI) / 180) *
+            Math.cos((lat2 * Math.PI) / 180) *
+            Math.sin(dLon / 2) *
+            Math.sin(dLon / 2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    return Math.round(R * c);
 }
 
-function handleFilterClick(event) {
-    const button =
-        event.target.closest(
-            "[data-filter]"
-        );
 
-    if (
-        !button ||
-        !elements.filterBar.contains(button)
-    ) {
-        return;
-    }
+/**
+ * 外部サービス由来の文字列を安全にHTMLへ表示する。
+ */
+function escapeHtml(value) {
+    const entities = {
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#039;"
+    };
+    return String(value).replace(/[&<>"']/g, (character) => entities[character]);
+}
 
-    const requestedFilter =
-        button.dataset.filter;
 
-    if (
-        requestedFilter !== "all" &&
-        !FACILITY_CATEGORIES[
-            requestedFilter
-        ]
-    ) {
-        return;
-    }
+/*======================================================================
+    施設マーカー描画
+======================================================================*/
+/**
+ * 役割: 現在選択中のフィルターに従い地図上に施設マーカーを描画する
+ * Version: 1.0.0
+ * 処理内容: 既存マーカーのクリア、Filtered Facilitiesのループ、Leaflet Marker生成
+ * 注意事項: マーカータップで該当カードへのスクロールとハイライトを行う。
+ */
+function createFacilityMarkers() {
+    if (!map) return;
 
-    activeFilter =
-        requestedFilter;
+    // 既存マーカー削除
+    facilityMarkers.forEach((m) => map.removeLayer(m));
+    facilityMarkers = [];
 
-    elements.filterBar
-        .querySelectorAll(
-            "[data-filter]"
-        )
-        .forEach((filterButton) => {
-            const isActive =
-                filterButton === button;
+    const filtered = getFilteredFacilities();
 
-            filterButton.classList.toggle(
-                "active",
-                isActive
-            );
-
-            filterButton.setAttribute(
-                "aria-pressed",
-                String(isActive)
-            );
+    filtered.forEach((facility) => {
+        // カスタムDivIcon作成
+        const customIcon = L.divIcon({
+            className: "custom-map-pin",
+            html: `<div style="
+                background: ${facility.color};
+                color: #fff;
+                width: 32px;
+                height: 32px;
+                border-radius: 50%;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                font-size: 16px;
+                box-shadow: 0 2px 6px rgba(0,0,0,0.3);
+                border: 2px solid #fff;
+            ">${facility.icon}</div>`,
+            iconSize: [32, 32],
+            iconAnchor: [16, 16]
         });
 
-    renderFacilities();
+        const marker = L.marker([facility.lat, facility.lng], { icon: customIcon }).addTo(map);
+
+        // 外部データ由来の施設名はHTML用にエスケープし、イベント引数はURLエンコードする
+        const safeName = escapeHtml(facility.name);
+        const encodedName = encodeURIComponent(facility.name).replace(/'/g, "%27");
+
+        // ポップアップ内容
+        const popupContent = `
+            <div style="font-family: sans-serif; padding: 4px;">
+                <div style="font-size: 11px; color: #666;">${facility.categoryName}</div>
+                <strong style="font-size: 14px; color: #2c3e50;">${safeName}</strong>
+                <div style="font-size: 12px; margin-top: 4px; color: #0088ff;">徒歩約 ${facility.walkMinutes} 分 (${facility.distance}m)</div>
+                <button onclick="openRouteNavigation(${facility.lat}, ${facility.lng}, decodeURIComponent('${encodedName}'))"
+                    style="margin-top: 8px; width: 100%; background: #0099ff; color: #fff; border: none; padding: 6px; border-radius: 4px; font-weight: bold; cursor: pointer;">
+                    🗺️ ルート案内
+                </button>
+            </div>
+        `;
+        marker.bindPopup(popupContent);
+
+        // クリック時
+        marker.on("click", () => {
+            highlightCard(facility.id);
+        });
+
+        facilityMarkers.push(marker);
+    });
 }
 
-function handleCardListClick(event) {
-    const actionButton =
-        event.target.closest(
-            "[data-action]"
-        );
-
-    const card =
-        event.target.closest(
-            "[data-facility-id]"
-        );
-
-    if (
-        !actionButton ||
-        !card
-    ) {
-        return;
-    }
-
-    const facility =
-        findFacility(
-            card.dataset.facilityId
-        );
-
-    if (!facility) {
-        return;
-    }
-
-    if (
-        actionButton.dataset.action ===
-        "navigate"
-    ) {
-        startNavigation(facility);
-        return;
-    }
-
-    if (
-        actionButton.dataset.action ===
-        "detail"
-    ) {
-        selectFacility(
-            facility.id
-        );
-    }
-}
-
-function handleModalBackdropClick(event) {
-    if (
-        event.target ===
-        elements.facilityModal
-    ) {
-        closeFacilityDetail();
-    }
-}
-
-function handleDocumentKeydown(event) {
-    if (event.key === "Escape") {
-        closeFacilityDetail();
-    }
-}
 
 /*======================================================================
-    施設選択・詳細
+    施設カード一覧描画
 ======================================================================*/
+/**
+ * 役割: 下部シート内に施設カード一覧を表示する
+ * Version: 1.0.0
+ * 処理内容: cardList要素へのHTML動的挿入、件数カウントの更新
+ */
+function createFacilityCards() {
+    const listElement = document.getElementById("cardList");
+    const countElement = document.getElementById("spotCount");
 
-function selectFacility(facilityId) {
-    const facility =
-        findFacility(facilityId);
+    if (!listElement) return;
 
-    if (!facility) {
+    listElement.innerHTML = "";
+    const filtered = getFilteredFacilities();
+
+    if (countElement) {
+        countElement.textContent = `${filtered.length}件`;
+    }
+
+    if (filtered.length === 0) {
+        listElement.innerHTML = `
+            <div style="text-align: center; padding: 32px 16px; color: #7f8c8d;">
+                <div style="font-size: 32px; margin-bottom: 8px;">🍦</div>
+                周辺に対象のスポットが見つかりませんでした。
+            </div>
+        `;
         return;
     }
 
-    selectedFacility =
-        facility;
+    filtered.forEach((facility) => {
+        const safeName = escapeHtml(facility.name);
+        const encodedName = encodeURIComponent(facility.name).replace(/'/g, "%27");
+        const card = document.createElement("div");
+        card.className = "facility-card";
+        card.id = `card-${facility.id}`;
+        card.style.cssText = `
+            background: #ffffff;
+            border-radius: 12px;
+            padding: 14px 16px;
+            margin-bottom: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            border-left: 5px solid ${facility.color};
+            transition: transform 0.2s, box-shadow 0.2s;
+        `;
 
-    map.flyTo(
-        [
-            facility.lat,
-            facility.lng
-        ],
+        card.innerHTML = `
+            <div style="flex: 1; min-width: 0; padding-right: 12px;">
+                <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #7f8c8d; margin-bottom: 4px;">
+                    <span>${facility.icon}</span>
+                    <span>${facility.categoryName}</span>
+                </div>
+                <div style="font-size: 15px; font-weight: bold; color: #2c3e50; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
+                    ${safeName}
+                </div>
+                <div style="font-size: 13px; color: #0088ff; margin-top: 4px; font-weight: 500;">
+                    徒歩約 ${facility.walkMinutes} 分 <span style="font-size: 11px; color: #95a5a6;">(${facility.distance}m)</span>
+                </div>
+            </div>
+            <div>
+                <button class="nav-btn" onclick="openRouteNavigation(${facility.lat}, ${facility.lng}, decodeURIComponent('${encodedName}'))"
+                    style="background: #e6f4ff; color: #0088ff; border: 1px solid #b3d9ff; padding: 8px 12px; border-radius: 8px; font-weight: bold; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
+                    <span>🗺️</span>
+                    <span>ルート</span>
+                </button>
+            </div>
+        `;
 
-        Math.max(
-            map.getZoom(),
-            FACILITY_ZOOM
-        ),
+        // カードクリックで地図移動
+        card.addEventListener("click", (e) => {
+            if (e.target.closest(".nav-btn")) return;
+            map.flyTo([facility.lat, facility.lng], 17, { animate: true, duration: 0.8 });
+        });
 
-        {
-            animate: true,
-            duration: 0.6
-        }
-    );
-
-    highlightFacilityCard(
-        facility.id
-    );
-
-    openFacilityDetail(
-        facility
-    );
-}
-
-function findFacility(facilityId) {
-    return (
-        facilities.find(
-            (facility) => {
-                return (
-                    facility.id ===
-                    facilityId
-                );
-            }
-        ) || null
-    );
-}
-
-function highlightFacilityCard(
-    facilityId
-) {
-    const card = Array.from(
-        elements.cardList.querySelectorAll(
-            "[data-facility-id]"
-        )
-    ).find((candidate) => {
-        return (
-            candidate.dataset.facilityId ===
-            facilityId
-        );
+        listElement.appendChild(card);
     });
-
-    if (!card) {
-        return;
-    }
-
-    card.scrollIntoView({
-        behavior: "smooth",
-        block: "nearest",
-        inline: "nearest"
-    });
-
-    card.classList.add(
-        "selected"
-    );
-
-    window.setTimeout(
-        () => {
-            card.classList.remove(
-                "selected"
-            );
-        },
-        900
-    );
 }
 
-function openFacilityDetail(
-    facility
-) {
-    const categoryLabels =
-        facility.categories
-            .map((category) => {
-                return (
-                    FACILITY_CATEGORIES[
-                        category
-                    ].label
-                );
-            })
-            .join("・");
-
-    const addressHtml =
-        facility.address
-            ? (
-                `<p class="facilityDetailAddress">` +
-                `<span aria-hidden="true">📍</span> ` +
-                `${escapeHtml(facility.address)}` +
-                `</p>`
-            )
-            : "";
-
-    const hoursHtml =
-        facility.openingHours
-            ? (
-                `<p class="facilityDetailHours">` +
-                `<span aria-hidden="true">🕒</span> ` +
-                `${escapeHtml(facility.openingHours)}` +
-                `</p>`
-            )
-            : "";
-
-    elements.facilityDetail.innerHTML = `
-        <div
-            class="facilityDetailIcon"
-            aria-hidden="true">
-            ${facility.icon}
-        </div>
-
-        <div class="facilityDetailCategory">
-            ${escapeHtml(facility.kindLabel)}
-            /
-            ${escapeHtml(categoryLabels)}
-        </div>
-
-        <h2 id="facilityDetailTitle">
-            ${escapeHtml(facility.name)}
-        </h2>
-
-        <p class="facilityDetailDistance">
-            ${formatDistance(
-                facility.distanceMeters
-            )}
-            ・
-            徒歩 約${estimateWalkMinutes(
-                facility.distanceMeters
-            )}分
-        </p>
-
-        ${addressHtml}
-        ${hoursHtml}
-    `;
-
-    lastFocusedElement =
-        document.activeElement;
-
-    elements.facilityModal.hidden =
-        false;
-
-    elements.facilityModal.classList.add(
-        "open"
-    );
-
-    elements.startNavigationBtn.focus();
-}
-
-function closeFacilityDetail() {
-    if (
-        !elements.facilityModal ||
-        elements.facilityModal.hidden
-    ) {
-        return;
-    }
-
-    elements.facilityModal.classList.remove(
-        "open"
-    );
-
-    elements.facilityModal.hidden =
-        true;
-
-    if (
-        lastFocusedElement &&
-        typeof lastFocusedElement.focus ===
-            "function"
-    ) {
-        lastFocusedElement.focus();
-    }
-}
-
-function handleNavigationClick() {
-    if (selectedFacility) {
-        startNavigation(
-            selectedFacility
-        );
-    }
-}
 
 /*======================================================================
-    ナビ
+    フィルター適用ヘルパー
 ======================================================================*/
+/**
+ * 役割: 現在選択中の activeFilter に基づいて施設配列を絞り込む
+ * Version: 1.0.0
+ */
+function getFilteredFacilities() {
+    if (activeFilter === "all") return facilities;
+    return facilities.filter((f) => f.category === activeFilter);
+}
 
-function startNavigation(facility) {
-    const destination =
-        `${facility.lat},${facility.lng}`;
 
-    const encodedName =
-        encodeURIComponent(
-            facility.name
-        );
+/*======================================================================
+    カードハイライト処理
+======================================================================*/
+/**
+ * 役割: 指定された施設IDのカードを目立たせ、スクロール位置を調整する
+ * Version: 1.0.0
+ */
+function highlightCard(facilityId) {
+    const card = document.getElementById(`card-${facilityId}`);
+    if (!card) return;
 
-    const isAppleDevice =
-        /iPhone|iPad|iPod|Macintosh/i.test(
-            navigator.userAgent
-        );
+    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    card.style.transform = "scale(1.02)";
+    card.style.boxShadow = "0 4px 12px rgba(0, 136, 255, 0.3)";
 
-    const url = isAppleDevice
-        ? (
-            `https://maps.apple.com/` +
-            `?daddr=${destination}` +
-            `&q=${encodedName}` +
-            `&dirflg=w`
-        )
-        : (
-            `https://www.google.com/maps/dir/` +
-            `?api=1` +
-            `&destination=${destination}` +
-            `&travelmode=walking`
-        );
+    setTimeout(() => {
+        card.style.transform = "none";
+        card.style.boxShadow = "0 2px 8px rgba(0,0,0,0.06)";
+    }, 1200);
+}
 
-    const navigationWindow =
-        window.open(
-            url,
-            "_blank",
-            "noopener,noreferrer"
-        );
 
+/*======================================================================
+    ルートナビゲーション起動 (自動OS判定)
+======================================================================*/
+/**
+ * 役割: ユーザー端末(iOS/Android)を自動判定し、最適な地図アプリでルートを開く
+ * Version: 1.0.0
+ * 処理内容: UA判定による Apple Maps / Google Maps への自動遷移
+ * 注意事項: モーダルダイアログを経由せずワンタップで開く。
+ */
+function openRouteNavigation(lat, lng, name) {
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    let url = "";
+
+    if (isIOS) {
+        // Apple Maps
+        url = `https://maps.apple.com/?daddr=${lat},${lng}&q=${encodeURIComponent(name)}&dirflg=w`;
+    } else {
+        // Google Maps (デフォルト)
+        url = `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=walking`;
+    }
+
+    const navigationWindow = window.open(url, "_blank", "noopener,noreferrer");
     if (!navigationWindow) {
-        window.location.href =
-            url;
+        window.location.href = url;
     }
 }
 
+
 /*======================================================================
-    ボトムシート
+    熱中症・アイス必要度算出
 ======================================================================*/
+/**
+ * 役割: 親しみやすい表現で「アイス必要度 🍨」および熱中症目安を表示する
+ * Version: 1.0.0
+ * 処理内容: 時間帯や時期等に応じたアイス度(1〜5)の計算とヘッダー描画
+ * 注意事項: 危険を煽らないコンセプトに基づきソフトな言葉で表現する。
+ */
+function updateHeatStatus() {
+    const iceElement = document.getElementById("statusIce");
+    const wbgtElement = document.getElementById("statusWBGT");
 
-function toggleSheet() {
-    const isCollapsed =
-        elements.sheet.classList.toggle(
-            "collapsed"
-        );
+    // 現在時間に基づく簡易的な暑さ目安ロジック (夏場の想定)
+    const hour = new Date().getHours();
+    let level = 3; // デフォルト
 
-    elements.sheetHandle.setAttribute(
-        "aria-expanded",
-        String(!isCollapsed)
-    );
+    if (hour >= 11 && hour <= 15) {
+        level = 5; // 日中ピーク
+    } else if (hour >= 9 && hour <= 17) {
+        level = 4;
+    } else if (hour >= 7 && hour <= 19) {
+        level = 3;
+    } else {
+        level = 2;
+    }
 
-    window.setTimeout(
-        () => {
-            if (map) {
-                map.invalidateSize();
+    const iceIcons = `🍨 × ${level}`;
+
+    if (iceElement) {
+        iceElement.textContent = iceIcons;
+        iceElement.title = `アイス必要度: レベル ${level}`;
+    }
+
+    if (wbgtElement) {
+        wbgtElement.textContent = `快適度: 涼感チェック`;
+    }
+}
+
+
+/*======================================================================
+    ヘッダー現在地名更新
+======================================================================*/
+/**
+ * 役割: ヘッダーの現在地状態テキストを更新する
+ * Version: 1.0.0
+ */
+function updateLocationHeaderName(nameText) {
+    const elem = document.getElementById("currentLocationName");
+    if (elem) {
+        elem.textContent = nameText;
+    }
+}
+
+
+/*======================================================================
+    UIイベントリスナー登録
+======================================================================*/
+/**
+ * 役割: ボタンタップやフィルター操作などのUIイベントを一括登録する
+ * Version: 1.0.0
+ * 処理内容: 現在地ボタン、再検索、フィルターチップのイベントリスナー設定
+ */
+function registerEvents() {
+    console.log("[IceMap] Registering UI events...");
+
+    //----------------------------------------------------------
+    // 1. 現在地へ戻るボタン
+    //----------------------------------------------------------
+    const currentBtn = document.getElementById("currentLocationBtn");
+    if (currentBtn) {
+        currentBtn.addEventListener("click", async () => {
+            if (facilitiesLoading) return;
+            currentBtn.disabled = true;
+            try {
+                await initializeLocation();
+                await loadFacilities();
+            } finally {
+                currentBtn.disabled = false;
             }
-        },
-        320
-    );
+        });
+    }
+
+    //----------------------------------------------------------
+    // 2. フィルターチップ切り替え
+    //----------------------------------------------------------
+    const filterChips = document.querySelectorAll("#filterBar .chip");
+    filterChips.forEach((chip) => {
+        chip.addEventListener("click", () => {
+            filterChips.forEach((c) => c.classList.remove("active"));
+            chip.classList.add("active");
+
+            activeFilter = chip.dataset.filter || "all";
+            console.log(`[IceMap] Active filter changed to: ${activeFilter}`);
+
+            // 再描画
+            createFacilityMarkers();
+            createFacilityCards();
+        });
+    });
+
+    //----------------------------------------------------------
+    // 3. ボトムシートの開閉（タップ時）
+    //----------------------------------------------------------
+    const sheetHandle = document.getElementById("sheetHandle");
+    const sheet = document.getElementById("sheet");
+    if (sheetHandle && sheet) {
+        sheetHandle.addEventListener("click", () => {
+            const expanded = sheet.classList.toggle("expanded");
+            document.body.classList.toggle("sheet-expanded", expanded);
+            sheetHandle.setAttribute("aria-expanded", String(expanded));
+            scheduleMapResize(260);
+        });
+    }
 }
+
 
 /*======================================================================
-    共通UI
+    ローディング画面制御
 ======================================================================*/
+/**
+ * 役割: ローディング画面の表示・非表示を切り替える
+ * Version: 1.0.0
+ */
+function showLoading(show, message = "読み込み中...") {
+    const loadingScreen = document.getElementById("loadingScreen");
+    if (!loadingScreen) return;
 
-function setLoadingState(
-    isVisible,
-    title = "",
-    message = ""
-) {
-    if (title) {
-        elements.loadingTitle.textContent =
-            title;
+    if (show) {
+        const textElem = loadingScreen.querySelector("h2");
+        if (textElem) textElem.textContent = message;
+        loadingScreen.style.display = "flex";
+} else {
+        loadingScreen.style.display = "none";
+        scheduleMapResize(0);
+        scheduleMapResize(250);
     }
-
-    if (message) {
-        elements.loadingMessage.textContent =
-            message;
-    }
-
-    elements.loadingScreen.hidden =
-        !isVisible;
 }
 
-function showMessage(message) {
-    elements.messageArea.textContent =
-        message;
-}
 
-function clearMessage() {
-    elements.messageArea.textContent =
-        "";
-}
-
+/*======================================================================
+    トースト通知表示
+======================================================================*/
+/**
+ * 役割: 画面下部に一時的なトースト通知メッセージを表示する
+ * Version: 1.0.0
+ */
 function showToast(message) {
-    elements.toast.textContent =
-        message;
+    let toast = document.getElementById("toast");
 
-    elements.toast.classList.add(
-        "show"
-    );
-
-    window.clearTimeout(
-        toastTimer
-    );
-
-    toastTimer =
-        window.setTimeout(
-            () => {
-                elements.toast.classList.remove(
-                    "show"
-                );
-            },
-            2800
-        );
-}
-
-/*======================================================================
-    表示用ユーティリティ
-======================================================================*/
-
-function formatDistance(
-    distanceMeters
-) {
-    if (distanceMeters < 1000) {
-        const roundedDistance =
-            Math.max(
-                10,
-                Math.round(
-                    distanceMeters / 10
-                ) * 10
-            );
-
-        return (
-            `約${roundedDistance}m`
-        );
+    if (!toast) {
+        toast = document.createElement("div");
+        toast.id = "toast";
+        toast.className = "toast";
+        document.body.appendChild(toast);
     }
 
-    return (
-        `約${(
-            distanceMeters / 1000
-        ).toFixed(1)}km`
-    );
-}
+    toast.textContent = message;
+    toast.classList.remove("show");
+    void toast.offsetWidth; // リフロー強制
+    toast.classList.add("show");
 
-function estimateWalkMinutes(
-    distanceMeters
-) {
-    return Math.max(
-        1,
-        Math.ceil(
-            distanceMeters / 80
-        )
-    );
-}
-
-function escapeHtml(value) {
-    return String(value)
-        .replace(
-            /&/g,
-            "&amp;"
-        )
-        .replace(
-            /</g,
-            "&lt;"
-        )
-        .replace(
-            />/g,
-            "&gt;"
-        )
-        .replace(
-            /"/g,
-            "&quot;"
-        )
-        .replace(
-            /'/g,
-            "&#039;"
-        );
+    clearTimeout(toast._timer);
+    toast._timer = setTimeout(() => {
+        toast.classList.remove("show");
+    }, 3000);
 }

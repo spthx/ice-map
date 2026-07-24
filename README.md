@@ -1,24 +1,29 @@
 # IceMap
 
-現在地の周辺から、アイス・飲み物・休憩場所・トイレ・AEDを探し、地図アプリで徒歩経路を開く静的Webアプリです。
+現在地の周辺でアイスを買える場所を探し、徒歩ナビをすぐ開ける静的Webアプリです。
+
+コンビニ、スーパーマーケット、アイスクリーム店を中心に表示します。暑い日の補助情報として、給水所・自動販売機・公園やベンチなどの休憩スポット・トイレ・AEDも同じ地図から探せます。
 
 ## 主な機能
 
-- ブラウザの位置情報から周辺1kmを検索
-- アイス、給水、休憩、トイレ、AEDのカテゴリ絞り込み
-- 距離順のスポットカード表示
-- 地図マーカーとカード詳細の連動
-- iPhone・iPad・MacではApple Maps、それ以外ではGoogle Mapsを開く
-- スマートフォン向けボトムシート
-- `prefers-reduced-motion` によるアニメーション抑制
+- 端末の現在地を基準に半径800mの施設を検索
+- 施設を直線距離が近い順に一覧表示
+- アイス、飲み物、休憩、トイレ、AEDで表示を絞り込み
+- 施設カードを選ぶと地図上の場所へ移動
+- iPhone・iPadではAppleマップ、それ以外ではGoogleマップの徒歩ナビを起動
+- 位置情報を許可しない場合は東京駅周辺をデモ表示
 
 ## データについて
 
-施設情報はOpenStreetMapのOverpass APIから取得します。表示内容はOpenStreetMapへの登録状況に依存し、網羅性・最新性・営業中であることを保証しません。営業時間、給水可否、AED設置状況などは現地表示や施設の公式情報も確認してください。
+周辺施設はOpenStreetMapのOverpass APIから取得します。登録の有無や内容はOpenStreetMapのデータに依存するため、実際の在庫、営業時間、設備、立ち入り可否、AEDの設置状況を保証するものではありません。到着前や現地で店舗・施設の案内を確認してください。
+
+通信が混雑している場合でも地図操作を止めないよう、アイス販売候補を先に表示し、給水・休憩・トイレ・AEDを後から追加します。各接続は短時間で中断し、複数の公開エンドポイントへ切り替えます。
+
+徒歩時間は直線距離を毎分80mで換算した目安です。実際の道路に沿った距離ではありません。
 
 ## 起動方法
 
-位置情報と外部APIを利用するため、`index.html`を直接開かず、ローカルHTTPサーバーまたはGitHub Pagesで起動してください。
+位置情報と外部APIを利用するため、`index.html`を直接開かずローカルHTTPサーバーで起動します。
 
 ```powershell
 python -m http.server 8000
@@ -29,37 +34,17 @@ python -m http.server 8000
 ## ファイル構成
 
 ```text
-ice-map/
-├─ index.html
-├─ app.js
-├─ README.md
-└─ css/
-   ├─ theme.css
-   ├─ layout.css
-   ├─ header.css
-   ├─ filter.css
-   ├─ sheet.css
-   ├─ card.css
-   ├─ marker.css
-   ├─ toast.css
-   ├─ modal.css
-   ├─ animation.css
-   └─ responsive.css
+index.html                 画面構造と外部ライブラリの読み込み
+css/                       レスポンシブUI、カード、地図マーカーなどのスタイル
+images/ice_cream_icon.svg  ヘッダーとアイス施設のアイコン
+js/app.js                  地図、現在地、施設検索、フィルター、徒歩ナビ
 ```
 
-## GitHub Pages
+## 外部サービス
 
-リポジトリ直下へ上記構成を置き、GitHubの **Settings → Pages** で次を選択します。
+- Leaflet
+- OpenStreetMap
+- Overpass API
+- Google Maps / Apple Maps
 
-- Source: `Deploy from a branch`
-- Branch: `main`
-- Folder: `/ (root)`
-
-公開URLは通常 `https://<ユーザー名>.github.io/<リポジトリ名>/` です。
-
-## 注意事項
-
-- GPSはHTTPSまたはlocalhostでのみ正常に利用できます。
-- 徒歩時間は直線距離を毎分80mとして換算した目安です。
-- 実際の徒歩経路距離とは異なります。
-- Leaflet、OpenStreetMapタイル、Overpass APIを利用するためインターネット接続が必要です。
+地図や施設データの表示にはインターネット接続が必要です。

@@ -24,9 +24,9 @@
 
     z-index:1000;
 
-    height:44vh;
+    height:36vh;
 
-    min-height:330px;
+    min-height:240px;
 
     background:
 
@@ -179,4 +179,27 @@
         18px;
 
 }
+#messageArea {
+    color: var(--sub);
+    font-size: 12px;
+    line-height: 1.45;
+}
 
+#messageArea:empty {
+    display: none;
+}
+
+.facility-loading {
+    display: flex;
+    min-height: 130px;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    color: var(--sub);
+    text-align: center;
+}
+
+.facility-loading-icon {
+    margin-bottom: 8px;
+    font-size: 32px;
+}
