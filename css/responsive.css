@@ -8,7 +8,7 @@
 
 /*====================================================
 
- Responsive
+ Responsive (Mobile Small)
 
 ====================================================*/
 
@@ -16,37 +16,35 @@
 
     .topbar{
 
-        padding:14px;
+        padding:10px 12px;
 
     }
 
     .brandMark{
 
-        width:54px;
+        width:42px;
 
-        height:54px;
-
-        font-size:30px;
+        height:42px;
 
     }
 
     .brandCopy h1{
 
-        font-size:20px;
+        font-size:16px;
 
     }
 
     .chip{
 
-        width:68px;
+        width:54px;
 
-        height:68px;
+        height:54px;
 
     }
 
-    .facilityCard{
+    .chipIcon{
 
-        padding:16px;
+        font-size:18px;
 
     }
 
@@ -56,7 +54,7 @@
 
 /*====================================================
 
- Tablet
+ Desktop & Tablet (Side Panel Layout)
 
 ====================================================*/
 
@@ -64,35 +62,80 @@
 
     .topbar{
 
-        width:480px;
+        width:420px;
 
-        left:24px;
+        top:16px;
+
+        left:16px;
 
         right:auto;
 
+        z-index:1100;
+
+        box-shadow:0 4px 20px rgba(0,0,0,0.12);
+
     }
+
+
 
     #filterBar{
 
-        left:24px;
+        width:420px;
 
-        right:24px;
+        top:86px;
 
-    }
-
-    #sheet{
-
-        width:470px;
+        left:16px;
 
         right:auto;
 
-        left:24px;
+        z-index:1050;
 
-        height:78vh;
+        padding:0;
 
-        border-radius:28px;
+    }
+
+
+
+    #sheet{
+
+        width:420px;
+
+        top:156px;
+
+        left:16px;
+
+        right:auto;
+
+        bottom:16px;
+
+        height:calc(100vh - 172px);
+
+        min-height:auto;
+
+        border-radius:24px;
+
+        z-index:1000;
+
+        box-shadow:0 8px 30px rgba(0,0,0,0.12);
+
+    }
+
+
+
+    .sheetHandle{
+
+        display:none;
+
+    }
+
+
+
+    .utilityRail{
+
+        right:20px;
+
+        bottom:30px;
 
     }
 
 }
-
