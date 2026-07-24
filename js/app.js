@@ -28,7 +28,7 @@
 ======================================================================*/
 
 const APP_NAME = "IceMap";
-const APP_VERSION = "1.0.0";
+const APP_VERSION = "1.1.0";
 
 // デフォルト初期位置（東京駅：デモ・プライバシー配慮）
 const DEFAULT_LAT = 35.681236;
@@ -36,15 +36,18 @@ const DEFAULT_LNG = 139.767125;
 const DEFAULT_ZOOM = 16;
 
 // 検索・位置情報設定
-const SEARCH_RADIUS = 800;           // 検索半径 (メートル)
-const LOCATION_TIMEOUT = 10000;      // 位置情報タイムアウト (ミリ秒)
-const LOCATION_MAX_AGE = 300000;     // キャッシュ有効期間 (5分)
+const SEARCH_RADIUS = 800;
+const LOCATION_TIMEOUT = 8000;
+const LOCATION_MAX_AGE = 300000;
+const OVERPASS_REQUEST_TIMEOUT = 6000;
+const OVERPASS_QUERY_TIMEOUT = 12;
+const OVERPASS_RESULT_LIMIT = 60;
 
-// Overpass API エンドポイント（フォールバック用複数定義）
+// 公開Overpass API。短い上限時間で順番にフォールバックする。
 const OVERPASS_ENDPOINTS = [
-    "https://overpass-api.de/api/interpreter",
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.nchc.org.tw/api/interpreter"
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass-api.de/api/interpreter"
 ];
 
 /*======================================================================
@@ -76,6 +79,9 @@ let followUser = true;
 // 初回位置情報取得完了フラグ
 let locationInitialized = false;
 
+// 施設取得の多重実行防止
+let facilitiesLoading = false;
+
 
 /*======================================================================
     アプリ初期化エントリーポイント
@@ -93,44 +99,20 @@ async function initApp() {
     console.log("[IceMap] Initializing application...");
 
     try {
-        //--------------------------------------------------------------
-        // 1. Leaflet地図の初期化
-        //--------------------------------------------------------------
         await initMap();
-
-        //--------------------------------------------------------------
-        // 2. 熱中症・アイス必要度の算出・更新
-        //--------------------------------------------------------------
         updateHeatStatus();
 
-        //--------------------------------------------------------------
-        // 3. 現在位置の初期取得 (1回のみ)
-        //--------------------------------------------------------------
-        await initializeLocation();
-
-        //--------------------------------------------------------------
-        // 4. 周辺施設の非同期取得 (Overpass API)
-        //--------------------------------------------------------------
-        await loadFacilities();
-
-        //--------------------------------------------------------------
-        // 5. 施設マーカーの生成・描画
-        //--------------------------------------------------------------
-        createFacilityMarkers();
-
-        //--------------------------------------------------------------
-        // 6. 施設カード一覧の生成・描画
-        //--------------------------------------------------------------
-        createFacilityCards();
-
-        //--------------------------------------------------------------
-        // 7. UIイベントリスナーの登録
-        //--------------------------------------------------------------
+        // 通信待ちの前に操作可能にする。
         registerEvents();
+        await initializeLocation();
+        showLoading(false);
 
+        // 地図は表示したまま、施設を段階的に取得する。
+        await loadFacilities();
         console.log("[IceMap] Application successfully initialized.");
     } catch (error) {
         console.error("[IceMap] Critical initialization error:", error);
+        showLoading(false);
         showToast("初期化中にエラーが発生しました。");
     } finally {
         console.groupEnd();
@@ -204,7 +186,11 @@ async function initializeLocation() {
 
     if (!navigator.geolocation) {
         console.warn("[IceMap] Geolocation API is not supported.");
-        showToast("この端末では位置情報がサポートされていません。");
+        currentPosition = { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 100 };
+        updateLocationHeaderName("東京駅 (基準点)");
+        updateUserMarker();
+        moveToCurrentLocation();
+        showToast("位置情報に対応していないため、標準位置を表示します。");
         showLoading(false);
         return;
     }
@@ -347,95 +333,178 @@ function moveToCurrentLocation() {
 /*======================================================================
     施設データ取得 (Overpass API)
 ======================================================================*/
-/**
- * 役割: 現在地周辺の快適スポット・施設をOverpass APIから取得する
- * Version: 1.0.0
- * 処理内容: Overpass QLの構築、複数エンドポイントへのフェッチ、facilities配列への格納
- * 注意事項: コンビニ、公園、ベンチ、自販機、トイレ、東屋、AED、給水所を包括取得する。
- */
+
 async function loadFacilities() {
-    if (!currentPosition) return;
+    if (!currentPosition || facilitiesLoading) return;
 
-    console.log("[IceMap] Querying Overpass API for nearby amenities...");
-    showLoading(true, "近くのスポットを検索中...");
-
+    facilitiesLoading = true;
     const lat = currentPosition.lat;
     const lng = currentPosition.lng;
 
-    // Overpass QL クエリ作成
-    const query = `
-[out:json][timeout:25];
+    clearFacilityDisplay("近くのアイス販売店を検索中…");
+
+    try {
+        // 主機能を先に軽いクエリで取得し、成功時点ですぐ描画する。
+        const iceData = await fetchOverpass(buildIceQuery(lat, lng));
+        if (iceData) {
+            mergeFacilities(normalizeFacilities(iceData.elements, lat, lng));
+            renderFacilities();
+            const iceCount = facilities.filter((facility) => facility.category === "ice").length;
+            setFacilityMessage(`アイス販売候補 ${iceCount}件。給水・休憩・AEDも検索中…`);
+        } else {
+            setFacilityMessage("アイス情報の取得に時間がかかっています。補助情報を検索中…", "warning");
+        }
+
+        // 補助カテゴリは後から追加し、主機能の表示を待たせない。
+        const supportData = await fetchOverpass(buildSupportQuery(lat, lng));
+        if (supportData) {
+            mergeFacilities(normalizeFacilities(supportData.elements, lat, lng));
+            renderFacilities();
+        }
+
+        if (facilities.length === 0) {
+            renderFacilities();
+            setFacilityMessage("施設情報を取得できませんでした。現在地ボタンで再検索できます。", "warning");
+            showToast("施設情報の取得がタイムアウトしました。");
+        } else if (!supportData) {
+            setFacilityMessage("アイス情報を表示中。補助情報の取得はタイムアウトしました。", "warning");
+        } else {
+            setFacilityMessage("");
+        }
+    } finally {
+        facilitiesLoading = false;
+    }
+}
+
+function buildIceQuery(lat, lng) {
+    return `
+[out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
-  nwr["shop"~"^(convenience|supermarket|ice_cream)$"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="convenience"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="supermarket"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+);
+out center ${OVERPASS_RESULT_LIMIT};
+    `.trim();
+}
+
+function buildSupportQuery(lat, lng) {
+    return `
+[out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
+(
   nwr["amenity"="drinking_water"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="vending_machine"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="bench"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"drinks|water"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="bench"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="shelter"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["building"="gazebo"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["leisure"="park"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="toilets"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["emergency"="defibrillator"](around:${SEARCH_RADIUS},${lat},${lng});
 );
-out center 50;
+out center ${OVERPASS_RESULT_LIMIT};
     `.trim();
+}
 
-    let fetchedData = null;
-
-    // エンドポイントへ順次試行
+async function fetchOverpass(query) {
     for (const endpoint of OVERPASS_ENDPOINTS) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT);
+
         try {
             console.log(`[IceMap] Trying endpoint: ${endpoint}`);
             const response = await fetch(endpoint, {
                 method: "POST",
-                headers: { "Content-Type": "application/x-www-form-urlencoded" },
-                body: "data=" + encodeURIComponent(query)
+                headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+                body: "data=" + encodeURIComponent(query),
+                signal: controller.signal,
+                cache: "no-store",
+                credentials: "omit"
             });
 
-            if (response.ok) {
-                fetchedData = await response.json();
-                console.log("[IceMap] Overpass API success!");
-                break;
+            if (!response.ok) {
+                throw new Error(`HTTP ${response.status}`);
             }
-        } catch (err) {
-            console.warn(`[IceMap] Endpoint ${endpoint} failed:`, err);
+
+            const data = await response.json();
+            if (Array.isArray(data.elements)) return data;
+            throw new Error("Invalid Overpass response");
+        } catch (error) {
+            const reason = error.name === "AbortError" ? "timeout" : error.message;
+            console.warn(`[IceMap] Endpoint failed (${reason}): ${endpoint}`);
+        } finally {
+            clearTimeout(timeoutId);
         }
     }
 
-    if (fetchedData && fetchedData.elements) {
-        facilities = fetchedData.elements.map((el) => {
-            const facilityLat = el.lat ?? el.center?.lat;
-            const facilityLng = el.lon ?? el.center?.lon;
-            const cat = determineCategory(el.tags);
-            const dist = calculateDistance(lat, lng, facilityLat, facilityLng);
-            return {
-                id: `${el.type}-${el.id}`,
-                lat: facilityLat,
-                lng: facilityLng,
-                tags: el.tags || {},
-                category: cat.key,
-                categoryName: cat.name,
-                icon: cat.icon,
-                color: cat.color,
-                name: el.tags?.name || el.tags?.operator || `${cat.name} (名称未登録)`,
-                distance: dist,
-                walkMinutes: Math.max(1, Math.round(dist / 80)) // 分速80m換算
-            };
-        }).filter((facility) => Number.isFinite(facility.lat) && Number.isFinite(facility.lng));
-
-        // 距離順にソート
-        facilities.sort((a, b) => a.distance - b.distance);
-        console.log(`[IceMap] Fetched ${facilities.length} spots.`);
-    } else {
-        console.warn("[IceMap] Could not fetch facilities from Overpass API.");
-        facilities = [];
-        showToast("周辺の施設情報を取得できませんでした。");
-    }
-
-    showLoading(false);
+    return null;
 }
 
+function normalizeFacilities(elements = [], originLat, originLng) {
+    return elements.map((element) => {
+        const facilityLat = element.lat ?? element.center?.lat;
+        const facilityLng = element.lon ?? element.center?.lon;
+        const tags = element.tags || {};
+        const category = determineCategory(tags);
+        const distance = calculateDistance(originLat, originLng, facilityLat, facilityLng);
 
+        return {
+            id: `${element.type}-${element.id}`,
+            lat: facilityLat,
+            lng: facilityLng,
+            tags,
+            category: category.key,
+            categoryName: category.name,
+            icon: category.icon,
+            color: category.color,
+            name: tags.name || tags.operator || `${category.name} (名称未登録)`,
+            distance,
+            walkMinutes: Math.max(1, Math.round(distance / 80))
+        };
+    }).filter((facility) =>
+        Number.isFinite(facility.lat) &&
+        Number.isFinite(facility.lng) &&
+        Number.isFinite(facility.distance)
+    );
+}
+
+function mergeFacilities(nextFacilities) {
+    const facilityMap = new Map(facilities.map((facility) => [facility.id, facility]));
+    nextFacilities.forEach((facility) => facilityMap.set(facility.id, facility));
+    facilities = Array.from(facilityMap.values()).sort((a, b) => a.distance - b.distance);
+}
+
+function renderFacilities() {
+    createFacilityMarkers();
+    createFacilityCards();
+}
+
+function clearFacilityDisplay(message) {
+    facilities = [];
+    facilityMarkers.forEach((marker) => map?.removeLayer(marker));
+    facilityMarkers = [];
+
+    const listElement = document.getElementById("cardList");
+    const countElement = document.getElementById("spotCount");
+    if (countElement) countElement.textContent = "--";
+    if (listElement) {
+        listElement.innerHTML = `
+            <div class="facility-loading" role="status">
+                <div class="facility-loading-icon">🍦</div>
+                <div>${escapeHtml(message)}</div>
+            </div>
+        `;
+    }
+    setFacilityMessage(message);
+}
+
+function setFacilityMessage(message, tone = "") {
+    const messageElement = document.getElementById("messageArea");
+    if (!messageElement) return;
+    messageElement.textContent = message;
+    messageElement.dataset.tone = tone;
+}
 /*======================================================================
     カテゴリ判別ヘルパー
 ======================================================================*/
@@ -447,7 +516,7 @@ function determineCategory(tags = {}) {
     if (tags.emergency === "defibrillator") {
         return { key: "aed", name: "AED", icon: "❤️", color: "#ff4d4d" };
     }
-    if (["convenience", "supermarket", "ice_cream"].includes(tags.shop) || tags.amenity === "ice_cream") {
+    if (["convenience", "supermarket", "ice_cream"].includes(tags.shop) || tags.amenity === "ice_cream" || (tags.amenity === "vending_machine" && /ice_cream/.test(tags.vending || ""))) {
         return { key: "ice", name: "アイス販売店", icon: `<img src="images/ice_cream_icon.svg" alt="アイス" style="width: 20px; height: 20px; vertical-align: middle;">`, color: "#00aaff" };
     }
     if (tags.amenity === "drinking_water") {
@@ -745,7 +814,7 @@ function updateHeatStatus() {
         level = 2;
     }
 
-    const iceIcons = "🍨".repeat(level);
+    const iceIcons = `🍨 × ${level}`;
 
     if (iceElement) {
         iceElement.textContent = iceIcons;
@@ -789,11 +858,14 @@ function registerEvents() {
     //----------------------------------------------------------
     const currentBtn = document.getElementById("currentLocationBtn");
     if (currentBtn) {
-        currentBtn.addEventListener("click", () => {
-            if (currentPosition) {
-                moveToCurrentLocation();
-            } else {
-                initializeLocation();
+        currentBtn.addEventListener("click", async () => {
+            if (facilitiesLoading) return;
+            currentBtn.disabled = true;
+            try {
+                await initializeLocation();
+                await loadFacilities();
+            } finally {
+                currentBtn.disabled = false;
             }
         });
     }
@@ -823,7 +895,10 @@ function registerEvents() {
     const sheet = document.getElementById("sheet");
     if (sheetHandle && sheet) {
         sheetHandle.addEventListener("click", () => {
-            sheet.classList.toggle("expanded");
+            const expanded = sheet.classList.toggle("expanded");
+            document.body.classList.toggle("sheet-expanded", expanded);
+            sheetHandle.setAttribute("aria-expanded", String(expanded));
+            setTimeout(() => map?.invalidateSize(), 260);
         });
     }
 }

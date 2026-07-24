@@ -33,7 +33,7 @@
 
     <!-- Leaflet -->
 
-    <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 
     <!-- Style -->
 
@@ -99,7 +99,7 @@
         <div class="brand">
 
             <div class="brandMark" style="background: none; box-shadow: none;">
-                <img src="images/ice_cream.png" alt="IceMap"
+                <img src="images/ice_cream_icon.svg" alt="IceMap"
                     style="width: 44px; height: 44px; object-fit: contain; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.2));">
             </div>
 
@@ -177,7 +177,7 @@
 
 ========================================================== -->
 
-    <nav id="filterBar">
+    <nav id="filterBar" aria-label="施設カテゴリ">
 
         <button class="chip active" data-filter="all">
 
@@ -265,7 +265,7 @@
 
         <!-- 現在地 -->
 
-        <button id="currentLocationBtn" class="mapButton primary" title="現在地">
+        <button id="currentLocationBtn" class="mapButton primary" title="現在地" aria-label="現在地を再取得して検索">
 
             📍
 
@@ -292,7 +292,7 @@
 
         <!-- シート開閉ハンドル -->
 
-        <button id="sheetHandle" class="sheetHandle">
+        <button id="sheetHandle" class="sheetHandle" aria-label="施設一覧を開閉" aria-expanded="false">
 
             <span></span>
 
@@ -526,7 +526,7 @@
 
 ========================================================== -->
 
-    <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 
     <script src="js/app.js"></script>
 

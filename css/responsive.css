@@ -1,141 +1,340 @@
-/*====================================================================
+/* Smartphone-first layout adjustments */
 
- 役割: スマホ小型画面（max-width: 480px）およびタブレット/PC大型画面（min-width: 900px）用のレスポンシブスタイルの管理
- 担当UI: 各ブレイクポイントに対応するヘッダー、ブランド表記、フィルターチップ、スポットカード、ボトムシート等の調整
- 関連HTML: 全画面要素 (.topbar, .brandMark, .brandCopy h1, .chip, .facilityCard, #filterBar, #sheet)
-
-====================================================================*/
-
-/*====================================================
-
- Responsive (Mobile Small)
-
-====================================================*/
-
-@media(max-width:480px){
-
-    .topbar{
-
-        padding:10px 12px;
-
+@media (max-width: 600px) {
+    html,
+    body {
+        width: 100%;
+        height: 100%;
+        height: 100dvh;
     }
 
-    .brandMark{
-
-        width:42px;
-
-        height:42px;
-
+    .topbar {
+        top: calc(env(safe-area-inset-top, 0px) + 6px);
+        left: 8px;
+        right: 8px;
+        min-height: 56px;
+        padding: 7px 10px;
+        border-radius: 16px;
+        gap: 8px;
     }
 
-    .brandCopy h1{
-
-        font-size:16px;
-
+    .brand {
+        min-width: 0;
+        gap: 8px;
     }
 
-    .chip{
-
-        width:54px;
-
-        height:54px;
-
+    .brandMark {
+        flex: 0 0 36px;
+        width: 36px;
+        height: 36px;
     }
 
-    .chipIcon{
-
-        font-size:18px;
-
+    .brandMark img {
+        width: 34px !important;
+        height: 34px !important;
     }
 
+    .brandCopy {
+        min-width: 0;
+    }
+
+    .productName {
+        display: none;
+    }
+
+    .brandCopy h1 {
+        font-size: 15px;
+        line-height: 1.15;
+    }
+
+    .locationStatus {
+        max-width: 150px;
+        margin-top: 3px;
+        overflow: hidden;
+        font-size: 10px;
+        line-height: 1.2;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    .heatPanel {
+        flex: 0 0 auto;
+        gap: 2px;
+    }
+
+    .iceLevel {
+        font-size: 15px;
+        letter-spacing: 0;
+        white-space: nowrap;
+    }
+
+    .wbgt {
+        display: none;
+    }
+
+    #filterBar {
+        top: calc(env(safe-area-inset-top, 0px) + 68px);
+        left: 8px;
+        right: 8px;
+        gap: 6px;
+        padding: 3px 0 6px;
+        scroll-snap-type: x proximity;
+    }
+
+    .chip {
+        width: auto;
+        height: 40px;
+        min-width: 58px;
+        padding: 0 10px;
+        flex-direction: row;
+        gap: 4px;
+        border-radius: 13px;
+        scroll-snap-align: start;
+    }
+
+    .chipIcon {
+        font-size: 17px;
+    }
+
+    .chipIcon img {
+        width: 20px !important;
+        height: 20px !important;
+    }
+
+    .chip span {
+        font-size: 11px;
+    }
+
+    #sheet {
+        height: min(34dvh, 290px);
+        min-height: 205px;
+        max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 86px);
+        border-radius: 22px 22px 0 0;
+        transition: height 0.25s ease;
+    }
+
+    #sheet.expanded {
+        height: min(68dvh, 590px);
+    }
+
+    .sheetHandle {
+        height: 24px;
+        min-height: 24px;
+    }
+
+    .sheetHandle span {
+        width: 46px;
+        height: 5px;
+    }
+
+    .sheetHeader {
+        padding: 0 14px 9px;
+    }
+
+    .sheetSubTitle {
+        font-size: 9px;
+    }
+
+    .sheetHeader h2 {
+        margin-top: 2px;
+        font-size: 19px;
+        line-height: 1.15;
+    }
+
+    .spotCount {
+        min-width: 46px;
+        height: 28px;
+        padding: 0 8px;
+        font-size: 12px;
+    }
+
+    #messageArea {
+        padding: 7px 12px;
+        font-size: 11px;
+        line-height: 1.35;
+    }
+
+    #messageArea:empty {
+        display: none;
+    }
+
+    #messageArea[data-tone="warning"] {
+        background: #fff7e8;
+        color: #9a6100;
+    }
+
+    #cardList {
+        padding: 8px 10px calc(14px + env(safe-area-inset-bottom, 0px));
+    }
+
+    .facility-card {
+        min-height: 70px;
+        margin-bottom: 8px !important;
+        padding: 10px 11px !important;
+        border-radius: 14px !important;
+    }
+
+    .facility-card .nav-btn {
+        min-height: 38px;
+        padding: 8px 9px !important;
+        font-size: 12px !important;
+    }
+
+    .facility-loading {
+        min-height: 96px;
+        padding: 18px 12px;
+        font-size: 12px;
+    }
+
+    .facility-loading-icon {
+        margin-bottom: 6px;
+        font-size: 26px;
+    }
+
+    .utilityRail {
+        right: 10px;
+        bottom: calc(min(34dvh, 290px) + 14px);
+        transition: opacity 0.2s ease;
+    }
+
+    .mapButton {
+        width: 48px;
+        height: 48px;
+        font-size: 22px;
+    }
+
+    .sheet-expanded .utilityRail {
+        opacity: 0;
+        pointer-events: none;
+    }
+
+    .leaflet-control-zoom,
+    .leaflet-control-scale {
+        display: none;
+    }
+
+    .leaflet-control-attribution {
+        max-width: 62vw;
+        overflow: hidden;
+        font-size: 9px !important;
+        line-height: 1.2;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+
+    #loadingScreen {
+        background: rgba(238, 248, 255, 0.86);
+        backdrop-filter: blur(8px);
+    }
+
+    .loadingCard {
+        width: min(82vw, 300px);
+        padding: 24px 18px;
+        border: 1px solid var(--line);
+        border-radius: 22px;
+        background: rgba(255, 255, 255, 0.96);
+        box-shadow: var(--shadow);
+    }
+
+    .spinner {
+        width: 46px;
+        height: 46px;
+        margin: 0 auto;
+        border-width: 5px;
+    }
+
+    .loadingCard h2 {
+        margin-top: 14px;
+        font-size: 18px;
+    }
+
+    .loadingCard p {
+        font-size: 12px;
+    }
 }
 
-
-
-/*====================================================
-
- Desktop & Tablet (Side Panel Layout)
-
-====================================================*/
-
-@media(min-width:900px){
-
-    .topbar{
-
-        width:420px;
-
-        top:16px;
-
-        left:16px;
-
-        right:auto;
-
-        z-index:1100;
-
-        box-shadow:0 4px 20px rgba(0,0,0,0.12);
-
+@media (max-width: 360px), (max-height: 650px) and (max-width: 600px) {
+    .topbar {
+        min-height: 52px;
     }
 
-
-
-    #filterBar{
-
-        width:420px;
-
-        top:86px;
-
-        left:16px;
-
-        right:auto;
-
-        z-index:1050;
-
-        padding:0;
-
+    .brandMark {
+        flex-basis: 32px;
+        width: 32px;
+        height: 32px;
     }
 
-
-
-    #sheet{
-
-        width:420px;
-
-        top:156px;
-
-        left:16px;
-
-        right:auto;
-
-        bottom:16px;
-
-        height:calc(100vh - 172px);
-
-        min-height:auto;
-
-        border-radius:24px;
-
-        z-index:1000;
-
-        box-shadow:0 8px 30px rgba(0,0,0,0.12);
-
+    .brandMark img {
+        width: 30px !important;
+        height: 30px !important;
     }
 
-
-
-    .sheetHandle{
-
-        display:none;
-
+    .locationStatus {
+        max-width: 122px;
     }
 
-
-
-    .utilityRail{
-
-        right:20px;
-
-        bottom:30px;
-
+    #filterBar {
+        top: calc(env(safe-area-inset-top, 0px) + 63px);
     }
 
+    .chip {
+        height: 38px;
+        min-width: 54px;
+        padding: 0 8px;
+    }
+
+    #sheet {
+        height: min(32dvh, 235px);
+        min-height: 180px;
+    }
+
+    #sheet.expanded {
+        height: 66dvh;
+    }
+
+    .utilityRail {
+        bottom: calc(min(32dvh, 235px) + 12px);
+    }
+}
+
+@media (min-width: 900px) {
+    .topbar {
+        width: 420px;
+        top: 16px;
+        left: 16px;
+        right: auto;
+        z-index: 1100;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.12);
+    }
+
+    #filterBar {
+        width: 420px;
+        top: 86px;
+        left: 16px;
+        right: auto;
+        z-index: 1050;
+        padding: 0;
+    }
+
+    #sheet {
+        width: 420px;
+        top: 156px;
+        left: 16px;
+        right: auto;
+        bottom: 16px;
+        height: calc(100dvh - 172px);
+        min-height: 0;
+        border-radius: 24px;
+        z-index: 1000;
+        box-shadow: 0 8px 30px rgba(0,0,0,0.12);
+    }
+
+    .sheetHandle {
+        display: none;
+    }
+
+    .utilityRail {
+        right: 20px;
+        bottom: 30px;
+    }
 }
