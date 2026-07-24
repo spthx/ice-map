@@ -28,7 +28,7 @@
 ======================================================================*/
 
 const APP_NAME = "IceMap";
-const APP_VERSION = "1.1.0";
+const APP_VERSION = "1.2.0";
 
 // デフォルト初期位置（東京駅：デモ・プライバシー配慮）
 const DEFAULT_LAT = 35.681236;
@@ -36,7 +36,8 @@ const DEFAULT_LNG = 139.767125;
 const DEFAULT_ZOOM = 16;
 
 // 検索・位置情報設定
-const SEARCH_RADIUS = 800;
+const SEARCH_RADIUS = 1000;
+const MAP_SEARCH_DEBOUNCE = 650;
 const LOCATION_TIMEOUT = 8000;
 const LOCATION_MAX_AGE = 300000;
 const OVERPASS_REQUEST_TIMEOUT = 6000;
@@ -85,6 +86,12 @@ let locationInitialized = false;
 
 // 施設取得の多重実行防止
 let facilitiesLoading = false;
+
+// 地図ドラッグ後の検索制御
+let dragSearchTimer = null;
+let draggedMapPendingSearch = false;
+let facilityRequestId = 0;
+let facilitySearchController = null;
 
 
 /*======================================================================
@@ -169,9 +176,17 @@ async function initMap() {
     //----------------------------------------------------------
     map.on("dragstart", () => {
         followUser = false;
+        draggedMapPendingSearch = true;
+        clearTimeout(dragSearchTimer);
     });
 
-registerMapResizeHandling();
+    map.on("moveend", () => {
+        if (!draggedMapPendingSearch) return;
+        draggedMapPendingSearch = false;
+        scheduleMapCenterSearch();
+    });
+
+    registerMapResizeHandling();
     scheduleMapResize(0);
     scheduleMapResize(300);
 
@@ -203,6 +218,22 @@ function registerMapResizeHandling() {
     }
 }
 
+function scheduleMapCenterSearch() {
+    clearTimeout(dragSearchTimer);
+    dragSearchTimer = setTimeout(() => {
+        if (!map) return;
+        const center = map.getCenter();
+        const searchCenter = {
+            lat: center.lat,
+            lng: center.lng,
+            accuracy: 0
+        };
+
+        updateLocationHeaderName("地図中央から1km");
+        showToast("地図中央から1km圏内を検索します。");
+        loadFacilities(searchCenter);
+    }, MAP_SEARCH_DEBOUNCE);
+}
 /*======================================================================
     現在位置取得
 ======================================================================*/
@@ -219,7 +250,7 @@ async function initializeLocation() {
     if (!navigator.geolocation) {
         console.warn("[IceMap] Geolocation API is not supported.");
         currentPosition = { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 100 };
-        updateLocationHeaderName("東京駅 (基準点)");
+        updateLocationHeaderName("東京駅から1km");
         updateUserMarker();
         moveToCurrentLocation();
         showToast("位置情報に対応していないため、標準位置を表示します。");
@@ -242,7 +273,7 @@ async function initializeLocation() {
                 console.log("[IceMap] Current location acquired:", currentPosition);
 
                 // UI表記更新
-                updateLocationHeaderName("現在地周辺");
+                updateLocationHeaderName("現在地から1km");
 
                 // マーカー描画とカメラ移動
                 updateUserMarker();
@@ -254,7 +285,7 @@ async function initializeLocation() {
             // エラー時
             (error) => {
                 console.warn("[IceMap] Geolocation failed:", error.code, error.message);
-                updateLocationHeaderName("東京駅 (基準点)");
+                updateLocationHeaderName("東京駅から1km");
 
                 // デフォルト座標を基準位置にセット
                 currentPosition = {
@@ -279,6 +310,7 @@ async function initializeLocation() {
                 }
 
                 updateUserMarker();
+                moveToCurrentLocation();
                 showLoading(false);
                 resolve();
             },
@@ -355,6 +387,8 @@ function moveToCurrentLocation() {
     if (!currentPosition || !map) return;
 
     followUser = true;
+    draggedMapPendingSearch = false;
+    clearTimeout(dragSearchTimer);
     map.invalidateSize({ pan: false });
     map.flyTo([currentPosition.lat, currentPosition.lng], DEFAULT_ZOOM, {
         animate: true,
@@ -367,18 +401,25 @@ function moveToCurrentLocation() {
     施設データ取得 (Overpass API)
 ======================================================================*/
 
-async function loadFacilities() {
-    if (!currentPosition || facilitiesLoading) return;
+async function loadFacilities(searchPosition = currentPosition) {
+    if (!searchPosition) return;
+
+    const requestId = ++facilityRequestId;
+    facilitySearchController?.abort();
+    facilitySearchController = new AbortController();
+    const { signal } = facilitySearchController;
 
     facilitiesLoading = true;
-    const lat = currentPosition.lat;
-    const lng = currentPosition.lng;
+    const lat = searchPosition.lat;
+    const lng = searchPosition.lng;
 
     clearFacilityDisplay("近くのアイス販売店を検索中…");
 
     try {
         // 主機能を先に軽いクエリで取得し、成功時点ですぐ描画する。
-        const iceData = await fetchOverpass(buildIceQuery(lat, lng));
+        const iceData = await fetchOverpass(buildIceQuery(lat, lng), signal);
+        if (signal.aborted || requestId !== facilityRequestId) return;
+
         if (iceData) {
             mergeFacilities(normalizeFacilities(iceData.elements, lat, lng));
             renderFacilities();
@@ -389,7 +430,9 @@ async function loadFacilities() {
         }
 
         // 補助カテゴリは後から追加し、主機能の表示を待たせない。
-        const supportData = await fetchOverpass(buildSupportQuery(lat, lng));
+        const supportData = await fetchOverpass(buildSupportQuery(lat, lng), signal);
+        if (signal.aborted || requestId !== facilityRequestId) return;
+
         if (supportData) {
             mergeFacilities(normalizeFacilities(supportData.elements, lat, lng));
             renderFacilities();
@@ -397,7 +440,7 @@ async function loadFacilities() {
 
         if (facilities.length === 0) {
             renderFacilities();
-            setFacilityMessage("施設情報を取得できませんでした。現在地ボタンで再検索できます。", "warning");
+            setFacilityMessage("施設情報を取得できませんでした。地図を動かすか現在地ボタンで再検索できます。", "warning");
             showToast("施設情報の取得がタイムアウトしました。");
         } else if (!supportData) {
             setFacilityMessage("アイス情報を表示中。補助情報の取得はタイムアウトしました。", "warning");
@@ -405,10 +448,11 @@ async function loadFacilities() {
             setFacilityMessage("");
         }
     } finally {
-        facilitiesLoading = false;
+        if (requestId === facilityRequestId) {
+            facilitiesLoading = false;
+        }
     }
 }
-
 function buildIceQuery(lat, lng) {
     return `
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
@@ -437,10 +481,17 @@ out center ${OVERPASS_RESULT_LIMIT};
     `.trim();
 }
 
-async function fetchOverpass(query) {
+async function fetchOverpass(query, externalSignal) {
     // 公開ミラーを同時に試し、最初に成功した応答だけを使う。
     // 成功後は残りを中断するため、遅いミラーのタイムアウトを待たない。
     const groupController = new AbortController();
+    const abortFromExternal = () => groupController.abort();
+    externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
+
+    if (externalSignal?.aborted) {
+        groupController.abort();
+        return null;
+    }
 
     try {
         return await Promise.any(
@@ -449,13 +500,15 @@ async function fetchOverpass(query) {
             )
         );
     } catch (error) {
-        console.warn("[IceMap] All Overpass endpoints failed.", error);
+        if (!externalSignal?.aborted) {
+            console.warn("[IceMap] All Overpass endpoints failed.", error);
+        }
         return null;
     } finally {
         groupController.abort();
+        externalSignal?.removeEventListener("abort", abortFromExternal);
     }
 }
-
 async function requestOverpass(endpoint, query, groupSignal) {
     const controller = new AbortController();
     const abortFromGroup = () => controller.abort();
@@ -911,8 +964,8 @@ function registerEvents() {
     const currentBtn = document.getElementById("currentLocationBtn");
     if (currentBtn) {
         currentBtn.addEventListener("click", async () => {
-            if (facilitiesLoading) return;
             currentBtn.disabled = true;
+            facilitySearchController?.abort();
             try {
                 await initializeLocation();
                 await loadFacilities();
