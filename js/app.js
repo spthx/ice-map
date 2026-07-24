@@ -57,6 +57,9 @@ const OVERPASS_ENDPOINTS = [
 // Leaflet Map インスタンス
 let map = null;
 
+// レスポンシブ表示後にLeafletの描画サイズを同期する
+let mapResizeObserver = null;
+
 // 現在地マーカーおよび精度円
 let userMarker = null;
 let accuracyCircle = null;
@@ -167,9 +170,37 @@ async function initMap() {
         followUser = false;
     });
 
+registerMapResizeHandling();
+    scheduleMapResize(0);
+    scheduleMapResize(300);
+
     console.log("[IceMap] Map initialized.");
 }
 
+
+/**
+ * Leafletが古い画面幅を保持しないよう、実際のコンテナ寸法へ再同期する。
+ */
+function scheduleMapResize(delay = 80) {
+    if (!map) return;
+    setTimeout(() => {
+        map.invalidateSize({ pan: false, debounceMoveend: true });
+    }, delay);
+}
+
+function registerMapResizeHandling() {
+    const mapElement = document.getElementById("map");
+    if (!mapElement) return;
+
+    window.addEventListener("resize", () => scheduleMapResize());
+    window.addEventListener("orientationchange", () => scheduleMapResize(250));
+    window.visualViewport?.addEventListener("resize", () => scheduleMapResize());
+
+    if ("ResizeObserver" in window) {
+        mapResizeObserver = new ResizeObserver(() => scheduleMapResize());
+        mapResizeObserver.observe(mapElement);
+    }
+}
 
 /*======================================================================
     現在位置取得
@@ -323,6 +354,7 @@ function moveToCurrentLocation() {
     if (!currentPosition || !map) return;
 
     followUser = true;
+    map.invalidateSize({ pan: false });
     map.flyTo([currentPosition.lat, currentPosition.lng], DEFAULT_ZOOM, {
         animate: true,
         duration: 1.2
@@ -898,7 +930,7 @@ function registerEvents() {
             const expanded = sheet.classList.toggle("expanded");
             document.body.classList.toggle("sheet-expanded", expanded);
             sheetHandle.setAttribute("aria-expanded", String(expanded));
-            setTimeout(() => map?.invalidateSize(), 260);
+            scheduleMapResize(260);
         });
     }
 }
@@ -919,8 +951,10 @@ function showLoading(show, message = "読み込み中...") {
         const textElem = loadingScreen.querySelector("h2");
         if (textElem) textElem.textContent = message;
         loadingScreen.style.display = "flex";
-    } else {
+} else {
         loadingScreen.style.display = "none";
+        scheduleMapResize(0);
+        scheduleMapResize(250);
     }
 }
 
