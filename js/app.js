@@ -1399,7 +1399,7 @@ function updateSheetTitle() {
     if (!titleElement) return;
     const titles = {
         all: "近くのスポット",
-        ice: "近くのアイス候補",
+        ice: "近くのアイススポット",
         drink: "近くの給水・飲料",
         park: "近くの休憩スポット",
         toilet: "近くのトイレ",
