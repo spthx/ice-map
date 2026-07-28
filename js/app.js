@@ -39,6 +39,7 @@ const DEFAULT_ZOOM = 15;
 const SEARCH_RADIUS_OPTIONS = [300, 500, 1000, 1500];
 const DEFAULT_SEARCH_RADIUS = 1000;
 const SEARCH_RADIUS_STORAGE_KEY = "icemap:search-radius:v1";
+const LAST_SEARCH_POSITION_STORAGE_KEY = "icemap:last-search-position:v1";
 const MAP_SEARCH_DEBOUNCE = 650;
 const LOCATION_TIMEOUT = 8000;
 const LOCATION_MAX_AGE = 300000;
@@ -111,7 +112,7 @@ let lastSuccessfulUpdate = null;
 /**
  * 役割: アプリの非同期初期化フローを制御する
  * Version: 1.0.0
- * 処理内容: initMap -> initializeLocation -> loadFacilities -> createFacilityMarkers -> createFacilityCards -> registerEvents
+ * 処理内容: 前回地点を復元し、未保存時のみinitializeLocationを実行して施設を検索
  * 注意事項: 全体の親となるエントリーポイント。DOMの読み込み完了後に実行される。
  */
 document.addEventListener("DOMContentLoaded", initApp);
@@ -122,14 +123,23 @@ async function initApp() {
 
     try {
         initializeSearchRadius();
-        await initMap();
+        const savedSearchPosition = readSavedSearchPosition();
+        await initMap(savedSearchPosition);
         // 通信待ちの前に操作可能にする。
         registerEvents();
-        await initializeLocation();
-        showLoading(false);
+        let initialSearchPosition = savedSearchPosition;
+
+        if (savedSearchPosition) {
+            activeSearchPosition = savedSearchPosition;
+            followUser = false;
+            updateSearchOriginLabel("前回の場所");
+            showLoading(false);
+        } else {
+            initialSearchPosition = await initializeLocation({ fallbackToDefault: true });
+        }
 
         // 地図は表示したまま、施設を段階的に取得する。
-        await loadFacilities();
+        await loadFacilities(initialSearchPosition);
         console.log("[IceMap] Application successfully initialized.");
     } catch (error) {
         console.error("[IceMap] Critical initialization error:", error);
@@ -147,10 +157,10 @@ async function initApp() {
 /**
  * 役割: Leafletマップおよびベースタイルの初期化のみを行う
  * Version: 1.0.0
- * 処理内容: Leaflet生成、初期表示(東京駅)、OSMタイルのロード、ズーム・スケールコントロール追加
+ * 処理内容: Leaflet生成、前回地点または東京駅の初期表示、OSMタイルのロード、コントロール追加
  * 注意事項: 位置情報取得やAPI呼び出しはこの関数内で行わないこと。
  */
-async function initMap() {
+async function initMap(initialPosition = null) {
     console.log("[IceMap] Creating map instance...");
 
     //----------------------------------------------------------
@@ -162,9 +172,14 @@ async function initMap() {
     });
 
     //----------------------------------------------------------
-    // 初期表示位置 (東京駅)
+    // 初期表示位置（前回地点がなければ東京駅）
     //----------------------------------------------------------
-    map.setView([DEFAULT_LAT, DEFAULT_LNG], 12);
+    map.setView(
+        initialPosition
+            ? [initialPosition.lat, initialPosition.lng]
+            : [DEFAULT_LAT, DEFAULT_LNG],
+        initialPosition ? DEFAULT_ZOOM : 12
+    );
 
     //----------------------------------------------------------
     // OpenStreetMap タイルレイヤー
@@ -245,6 +260,43 @@ function initializeSearchRadius() {
     updateSearchRadiusUi();
 }
 
+function readSavedSearchPosition() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(LAST_SEARCH_POSITION_STORAGE_KEY));
+        const lat = Number(saved?.lat);
+        const lng = Number(saved?.lng);
+        if (
+            !Number.isFinite(lat) ||
+            !Number.isFinite(lng) ||
+            lat < -90 ||
+            lat > 90 ||
+            lng < -180 ||
+            lng > 180
+        ) {
+            return null;
+        }
+        return { lat, lng, accuracy: 0 };
+    } catch {
+        return null;
+    }
+}
+
+function saveSearchPosition(position) {
+    if (!position) return;
+    const lat = Number(position.lat);
+    const lng = Number(position.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+
+    try {
+        localStorage.setItem(LAST_SEARCH_POSITION_STORAGE_KEY, JSON.stringify({
+            lat: Number(lat.toFixed(6)),
+            lng: Number(lng.toFixed(6))
+        }));
+    } catch {
+        // 保存できない環境では現在のタブ内だけで検索位置を維持する。
+    }
+}
+
 function updateSearchRadiusUi() {
     const radiusSelect = document.getElementById("radiusSelect");
     const radiusLabel = document.getElementById("searchRadiusLabel");
@@ -285,21 +337,27 @@ function scheduleMapCenterSearch() {
  * 役割: Geolocation APIを利用して現在位置を取得する
  * Version: 1.0.0
  * 処理内容: getCurrentPositionの実行、currentPosition変数の更新、マーカー更新とカメラ移動の呼び出し
- * 注意事項: watchPositionは使用せず1回のみ取得する。取得失敗時は東京駅表示のまま運用可能とする。
+ * 注意事項: watchPositionは使用せず、初回または現在地ボタン操作時だけ取得する。
  */
-async function initializeLocation() {
+async function initializeLocation({ fallbackToDefault = false } = {}) {
     console.log("[IceMap] Requesting current location...");
     showLoading(true, "現在地を取得しています...");
 
     if (!navigator.geolocation) {
         console.warn("[IceMap] Geolocation API is not supported.");
-        currentPosition = { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 100 };
-        updateSearchOriginLabel("東京駅");
-        updateUserMarker();
-        moveToCurrentLocation();
-        showToast("位置情報に対応していないため、標準位置を表示します。");
+        const fallbackPosition = fallbackToDefault
+            ? { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 0 }
+            : activeSearchPosition;
+        if (fallbackToDefault) {
+            followUser = false;
+            updateSearchOriginLabel("東京駅");
+            map?.setView([fallbackPosition.lat, fallbackPosition.lng], DEFAULT_ZOOM);
+            showToast("位置情報に対応していないため、標準位置を表示します。");
+        } else {
+            showToast("現在地を取得できないため、表示中の場所を維持します。");
+        }
         showLoading(false);
-        return;
+        return fallbackPosition;
     }
 
     return new Promise((resolve) => {
@@ -324,26 +382,29 @@ async function initializeLocation() {
                 moveToCurrentLocation();
 
                 showLoading(false);
-                resolve();
+                resolve(currentPosition);
             },
             // エラー時
             (error) => {
                 console.warn("[IceMap] Geolocation failed:", error.code, error.message);
-                updateSearchOriginLabel("東京駅");
-
-                // デフォルト座標を基準位置にセット
-                currentPosition = {
-                    lat: DEFAULT_LAT,
-                    lng: DEFAULT_LNG,
-                    accuracy: 100
-                };
+                const fallbackPosition = fallbackToDefault
+                    ? { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 0 }
+                    : activeSearchPosition;
 
                 switch (error.code) {
                     case error.PERMISSION_DENIED:
-                        showToast("位置情報の利用が許可されませんでした。標準位置を表示します。");
+                        showToast(
+                            fallbackToDefault
+                                ? "位置情報の利用が許可されませんでした。標準位置を表示します。"
+                                : "位置情報の利用が許可されませんでした。表示中の場所を維持します。"
+                        );
                         break;
                     case error.POSITION_UNAVAILABLE:
-                        showToast("現在地を取得できませんでした。標準位置を表示します。");
+                        showToast(
+                            fallbackToDefault
+                                ? "現在地を取得できませんでした。標準位置を表示します。"
+                                : "現在地を取得できませんでした。表示中の場所を維持します。"
+                        );
                         break;
                     case error.TIMEOUT:
                         showToast("位置情報の取得がタイムアウトしました。");
@@ -353,10 +414,13 @@ async function initializeLocation() {
                         break;
                 }
 
-                updateUserMarker();
-                moveToCurrentLocation();
+                if (fallbackToDefault && fallbackPosition) {
+                    followUser = false;
+                    updateSearchOriginLabel("東京駅");
+                    map?.setView([fallbackPosition.lat, fallbackPosition.lng], DEFAULT_ZOOM);
+                }
                 showLoading(false);
-                resolve();
+                resolve(fallbackPosition);
             },
             // オプション
             {
@@ -462,6 +526,7 @@ async function loadFacilities(searchPosition = currentPosition) {
         lng,
         accuracy: searchPosition.accuracy || 0
     };
+    saveSearchPosition(activeSearchPosition);
     const cachedIceFacilities = readFacilityCache(lat, lng, "ice", radius);
     const cachedSupportFacilities = readFacilityCache(lat, lng, "support", radius);
     const cachedFacilities = deduplicateFacilities([
@@ -1097,7 +1162,7 @@ function escapeHtml(value) {
  * 役割: 現在選択中のフィルターに従い地図上に施設マーカーを描画する
  * Version: 1.0.0
  * 処理内容: 既存マーカーのクリア、Filtered Facilitiesのループ、Leaflet Marker生成
- * 注意事項: マーカータップで該当カードへのスクロールとハイライトを行う。
+ * 注意事項: マーカータップでは施設名と距離をポップアップ表示する。
  */
 function createFacilityMarkers() {
     if (!map) return;
@@ -1122,21 +1187,17 @@ function createFacilityMarkers() {
             title: facility.name,
             alt: `${facility.name}の地図マーカー`
         }).addTo(map);
+        const markerElement = marker.getElement();
+        markerElement?.setAttribute("aria-label", facility.name);
+        markerElement?.setAttribute("title", facility.name);
         const popup = document.createElement("div");
         popup.className = "ice-popup";
         popup.innerHTML = `
             <div class="ice-popup-kicker">${escapeHtml(presentation.name)}</div>
             <strong>${escapeHtml(facility.name)}</strong>
             <div class="ice-popup-meta">直線 ${formatDistance(facility.distance)}・徒歩目安 約${facility.walkMinutes}分</div>
-            <button type="button" class="ice-popup-route">ここへナビ</button>
         `;
-        popup.querySelector(".ice-popup-route")?.addEventListener("click", () => {
-            openRouteNavigation(facility.lat, facility.lng, facility.name);
-        });
         marker.bindPopup(popup);
-        marker.on("click", () => {
-            highlightCard(facility.id);
-        });
 
         facilityMarkers.push(marker);
     });
@@ -1223,21 +1284,10 @@ function createFacilityCards() {
                 ${sourceLink}
             </div>
             <div class="facility-card-actions">
-                <button type="button" class="map-btn" aria-label="${escapeHtml(facility.name)}を地図で見る">地図</button>
                 <button type="button" class="nav-btn" aria-label="${escapeHtml(facility.name)}までナビを開く">ナビ</button>
             </div>
         `;
 
-        card.querySelector(".map-btn")?.addEventListener("click", () => {
-            map.flyTo([facility.lat, facility.lng], 17, { animate: true, duration: 0.8 });
-            if (window.matchMedia("(max-width: 899px)").matches) {
-                setSheetExpanded(false);
-            }
-            const marker = facilityMarkers.find((item) =>
-                item.getLatLng().lat === facility.lat && item.getLatLng().lng === facility.lng
-            );
-            marker?.openPopup();
-        });
         card.querySelector(".nav-btn")?.addEventListener("click", () => {
             openRouteNavigation(facility.lat, facility.lng, facility.name);
         });
@@ -1312,26 +1362,6 @@ function formatSourceDate(value) {
 /*======================================================================
     カードハイライト処理
 ======================================================================*/
-/**
- * 役割: 指定された施設IDのカードを目立たせ、スクロール位置を調整する
- * Version: 1.0.0
- */
-function highlightCard(facilityId) {
-    const card = document.getElementById(`card-${facilityId}`);
-    if (!card) return;
-
-    if (window.matchMedia("(max-width: 899px)").matches) {
-        setSheetExpanded(true);
-    }
-    card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    card.classList.add("is-highlighted");
-
-    setTimeout(() => {
-        card.classList.remove("is-highlighted");
-    }, 1200);
-}
-
-
 /*======================================================================
     ルートナビゲーション起動 (自動OS判定)
 ======================================================================*/
@@ -1419,8 +1449,8 @@ function registerEvents() {
             clearTimeout(dragSearchTimer);
             facilitySearchController?.abort();
             try {
-                await initializeLocation();
-                await loadFacilities();
+                const location = await initializeLocation({ fallbackToDefault: false });
+                await loadFacilities(location);
             } finally {
                 currentBtn.disabled = false;
             }
