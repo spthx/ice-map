@@ -51,6 +51,12 @@ const DISPLAY_LIMIT_ALL = 120;
 const FACILITY_CACHE_TTL = 15 * 60 * 1000;
 const RETAIL_CACHE_TTL = 6 * 60 * 60 * 1000;
 const FACILITY_CACHE_PREFIX = "icemap:facilities:v3:";
+const ICE_RETAIL_SHOPS = new Set([
+    "convenience",
+    "supermarket",
+    "department_store",
+    "chemist"
+]);
 
 // 公開Overpass API。短い上限時間で順番にフォールバックする。
 const OVERPASS_ENDPOINTS = [
@@ -698,7 +704,8 @@ function buildRetailQuery(lat, lng, radius = searchRadius) {
     return `
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
-  nwr["shop"~"^(convenience|supermarket|department_store)$"](around:${radius},${lat},${lng});
+  nwr["shop"~"^(convenience|supermarket|department_store|chemist)$"](around:${radius},${lat},${lng});
+  nwr["amenity"="pharmacy"](around:${radius},${lat},${lng});
 );
 out center;
     `.trim();
@@ -1082,9 +1089,11 @@ function facilityTimestamp(facility) {
 }
 
 function isRetailFacility(facility) {
-    return ["convenience", "supermarket", "department_store"].includes(
-        facility?.tags?.shop
-    );
+    return isIceRetailTags(facility?.tags);
+}
+
+function isIceRetailTags(tags = {}) {
+    return ICE_RETAIL_SHOPS.has(tags.shop) || tags.amenity === "pharmacy";
 }
 
 function isUsableOsmFacility(tags = {}) {
@@ -1132,7 +1141,7 @@ function determineCategories(tags = {}) {
         tokenListIncludes(cuisine, "ice_cream") ||
         tokenListIncludes(cuisine, "frozen_yogurt") ||
         (tags.amenity === "vending_machine" && tokenListIncludes(vending, "ice_cream"));
-    const likelyIce = ["convenience", "supermarket", "department_store"].includes(tags.shop);
+    const likelyIce = isIceRetailTags(tags);
 
     if (explicitIce || likelyIce) {
         categories.push({
