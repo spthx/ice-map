@@ -950,16 +950,6 @@
 
 }
 
-.facility-card.is-highlighted{
-
-    border-color:var(--primary);
-
-    box-shadow:0 0 0 4px rgba(73,183,255,.18),0 12px 28px rgba(23,58,97,.15);
-
-    transform:translateY(-2px);
-
-}
-
 .facility-card-detail{
 
     overflow:hidden;
@@ -1023,16 +1013,6 @@
     font-size:10px;
 
     font-weight:900;
-
-}
-
-.map-btn{
-
-    border:1px solid #eadfcf;
-
-    background:linear-gradient(145deg,#fff0cf,#fff8e9);
-
-    color:var(--navy);
 
 }
 
