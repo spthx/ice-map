@@ -30,11 +30,15 @@
 
     background:
 
-        rgba(255,255,255,.95);
+        rgba(255,253,248,.97);
 
     backdrop-filter:blur(18px);
 
-    border-radius:32px 32px 0 0;
+    border:1px solid rgba(255,255,255,.9);
+
+    border-bottom:0;
+
+    border-radius:30px 30px 0 0;
 
     box-shadow:
 
@@ -58,7 +62,9 @@
 
     width:100%;
 
-    height:30px;
+    height:44px;
+
+    min-height:44px;
 
     display:flex;
 
@@ -114,7 +120,7 @@
 
 .sheetSubTitle{
 
-    color:var(--primary-dark);
+    color:var(--coral-dark);
 
     font-size:11px;
 
@@ -154,9 +160,9 @@
 
     background:
 
-        var(--primary-light);
+        var(--cream);
 
-    color:var(--primary-dark);
+    color:var(--navy);
 
     font-weight:700;
 
@@ -184,6 +190,54 @@
     font-size: 12px;
     line-height: 1.45;
 }
+
+.dataNotice{
+
+    display:flex;
+
+    gap:9px;
+
+    margin:0 16px 6px;
+
+    padding:9px 11px;
+
+    border:1px solid #f2e3ca;
+
+    border-radius:14px;
+
+    background:#fffaf0;
+
+    color:#705f4b;
+
+    font-size:10px;
+
+    line-height:1.45;
+
+}
+
+.dataNoticeIcon{
+
+    display:grid;
+
+    flex:0 0 20px;
+
+    width:20px;
+
+    height:20px;
+
+    place-items:center;
+
+    border-radius:50%;
+
+    background:var(--cream);
+
+    color:var(--navy);
+
+    font-weight:900;
+
+}
+
+.dataNotice strong{color:var(--navy)}
 
 #messageArea:empty {
     display: none;

@@ -21,37 +21,37 @@
 
     /* 背景 */
 
-    --bg:#eef8ff;
+    --bg:#fff8ed;
 
     --surface:#ffffff;
 
-    --surface-soft:#f8fcff;
+    --surface-soft:#fffdf8;
 
 
 
     /* テーマカラー */
 
-    --primary:#4bbcff;
+    --primary:#49b7ff;
 
-    --primary-dark:#1698eb;
+    --primary-dark:#176f9f;
 
-    --primary-light:#dff5ff;
+    --primary-light:#e7f7ff;
 
 
 
     /* ミント */
 
-    --mint:#56d8b7;
+    --mint:#57d7b4;
 
-    --mint-light:#e8fff8;
+    --mint-light:#eafbf5;
 
 
 
     /* オレンジ */
 
-    --orange:#ffb449;
+    --orange:#ff8e86;
 
-    --orange-light:#fff5e5;
+    --orange-light:#fff0eb;
 
 
 
@@ -65,15 +65,23 @@
 
     /* テキスト */
 
-    --text:#223548;
+    --navy:#173a61;
 
-    --sub:#718395;
+    --cream:#fff4d6;
+
+    --coral:#ff8e86;
+
+    --coral-dark:#a9364a;
+
+    --text:#24364b;
+
+    --sub:#66788b;
 
 
 
     /* ボーダー */
 
-    --line:#d8e8f3;
+    --line:#dfe9ee;
 
 
 
@@ -81,15 +89,15 @@
 
     --shadow-sm:
 
-        0 6px 16px rgba(0,0,0,.06);
+        0 8px 24px rgba(23,58,97,.08);
 
     --shadow:
 
-        0 14px 35px rgba(0,0,0,.09);
+        0 16px 38px rgba(23,58,97,.12);
 
     --shadow-lg:
 
-        0 24px 65px rgba(0,0,0,.16);
+        0 24px 64px rgba(23,58,97,.18);
 
 
 
@@ -158,6 +166,8 @@ body{
 
     -webkit-font-smoothing:antialiased;
 
+    font-feature-settings:"palt" 1;
+
 }
 
 
@@ -178,7 +188,7 @@ button{
 
 button:focus-visible{
 
-    outline:3px solid var(--orange);
+    outline:3px solid var(--navy);
 
     outline-offset:3px;
 
@@ -217,5 +227,15 @@ button{
 button:hover{
 
     transform:translateY(-2px);
+
+}
+
+button:disabled{
+
+    cursor:wait;
+
+    opacity:.68;
+
+    transform:none;
 
 }

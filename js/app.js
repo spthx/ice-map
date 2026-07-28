@@ -28,21 +28,25 @@
 ======================================================================*/
 
 const APP_NAME = "IceMap";
-const APP_VERSION = "1.2.0";
+const APP_VERSION = "2.0.0";
 
 // デフォルト初期位置（東京駅：デモ・プライバシー配慮）
 const DEFAULT_LAT = 35.681236;
 const DEFAULT_LNG = 139.767125;
-const DEFAULT_ZOOM = 16;
+const DEFAULT_ZOOM = 15;
 
 // 検索・位置情報設定
 const SEARCH_RADIUS = 1000;
 const MAP_SEARCH_DEBOUNCE = 650;
 const LOCATION_TIMEOUT = 8000;
 const LOCATION_MAX_AGE = 300000;
-const OVERPASS_REQUEST_TIMEOUT = 6000;
-const OVERPASS_QUERY_TIMEOUT = 12;
-const OVERPASS_RESULT_LIMIT = 60;
+const OVERPASS_REQUEST_TIMEOUT = 12000;
+const OVERPASS_TOTAL_TIMEOUT = 24000;
+const OVERPASS_QUERY_TIMEOUT = 8;
+const DISPLAY_LIMIT_PER_CATEGORY = 80;
+const DISPLAY_LIMIT_ALL = 120;
+const FACILITY_CACHE_TTL = 15 * 60 * 1000;
+const FACILITY_CACHE_PREFIX = "icemap:facilities:v2:";
 
 // 公開Overpass API。短い上限時間で順番にフォールバックする。
 const OVERPASS_ENDPOINTS = [
@@ -65,6 +69,7 @@ let mapResizeObserver = null;
 // 現在地マーカーおよび精度円
 let userMarker = null;
 let accuracyCircle = null;
+let searchAreaCircle = null;
 
 // 現在地座標データ { lat, lng, accuracy }
 let currentPosition = null;
@@ -76,7 +81,7 @@ let facilities = [];
 let facilityMarkers = [];
 
 // 現在適用中のフィルター ('all', 'ice', 'drink', 'park', 'toilet', 'aed')
-let activeFilter = "all";
+let activeFilter = "ice";
 
 // GPS自動追従フラグ
 let followUser = true;
@@ -92,6 +97,7 @@ let dragSearchTimer = null;
 let draggedMapPendingSearch = false;
 let facilityRequestId = 0;
 let facilitySearchController = null;
+let lastSuccessfulUpdate = null;
 
 
 /*======================================================================
@@ -111,8 +117,6 @@ async function initApp() {
 
     try {
         await initMap();
-        updateHeatStatus();
-
         // 通信待ちの前に操作可能にする。
         registerEvents();
         await initializeLocation();
@@ -178,6 +182,8 @@ async function initMap() {
         followUser = false;
         draggedMapPendingSearch = true;
         clearTimeout(dragSearchTimer);
+        facilitySearchController?.abort();
+        updateDataFreshness("移動先を確認中", "loading");
     });
 
     map.on("moveend", () => {
@@ -351,7 +357,7 @@ function updateUserMarker() {
             fillOpacity: 1
         }).addTo(map);
 
-        userMarker.bindPopup("<strong>📍 現在地</strong>");
+        userMarker.bindPopup("<strong>現在地</strong>");
     } else {
         userMarker.setLatLng(latlng);
     }
@@ -412,40 +418,126 @@ async function loadFacilities(searchPosition = currentPosition) {
     facilitiesLoading = true;
     const lat = searchPosition.lat;
     const lng = searchPosition.lng;
+    const cachedIceFacilities = readFacilityCache(lat, lng, "ice");
+    const cachedSupportFacilities = readFacilityCache(lat, lng, "support");
+    const cachedFacilities = deduplicateFacilities([
+        ...cachedIceFacilities,
+        ...cachedSupportFacilities
+    ]);
+    const officialFacilities = getOfficialFacilities(lat, lng);
 
-    clearFacilityDisplay("近くのアイス販売店を検索中…");
+    updateSearchArea(searchPosition);
+    updateDataFreshness("検索中", "loading");
+
+    if (cachedFacilities.length > 0) {
+        facilities = refreshFacilityDistances(cachedFacilities, lat, lng);
+        renderFacilities();
+        setFacilityMessage("保存済みの結果を表示しながら、最新情報を確認しています。");
+    } else {
+        clearFacilityDisplay("地図中央から1km以内を検索しています…");
+    }
 
     try {
-        // 主機能を先に軽いクエリで取得し、成功時点ですぐ描画する。
-        const iceData = await fetchOverpass(buildIceQuery(lat, lng), signal);
+        const icePromise = fetchOverpass(buildIceQuery(lat, lng), signal);
+        const supportPromise = fetchOverpass(buildSupportQuery(lat, lng), signal);
+        const iceData = await icePromise;
         if (signal.aborted || requestId !== facilityRequestId) return;
+        const normalizedIceFacilities = iceData
+            ? normalizeFacilities(
+                iceData.elements,
+                lat,
+                lng,
+                iceData?.osm3s?.timestamp_osm_base || ""
+            )
+            : [];
 
         if (iceData) {
-            mergeFacilities(normalizeFacilities(iceData.elements, lat, lng));
+            saveFacilityCache(lat, lng, "ice", normalizedIceFacilities);
+            facilities = deduplicateFacilities([
+                ...officialFacilities,
+                ...normalizedIceFacilities,
+                ...refreshFacilityDistances(cachedSupportFacilities, lat, lng)
+            ]);
             renderFacilities();
-            const iceCount = facilities.filter((facility) => facility.category === "ice").length;
-            setFacilityMessage(`アイス販売候補 ${iceCount}件。給水・休憩・AEDも検索中…`);
-        } else {
-            setFacilityMessage("アイス情報の取得に時間がかかっています。補助情報を検索中…", "warning");
+            const provisionalIceCount = facilities.filter((facility) =>
+                facility.categories?.includes("ice")
+            ).length;
+            setFacilityMessage(
+                `アイス候補を${provisionalIceCount}件表示しました。給水・休憩・AEDも確認しています。`
+            );
         }
 
-        // 補助カテゴリは後から追加し、主機能の表示を待たせない。
-        const supportData = await fetchOverpass(buildSupportQuery(lat, lng), signal);
+        const supportData = await supportPromise;
         if (signal.aborted || requestId !== facilityRequestId) return;
 
-        if (supportData) {
-            mergeFacilities(normalizeFacilities(supportData.elements, lat, lng));
-            renderFacilities();
+        const nextFacilities = [...officialFacilities];
+        const normalizedSupportFacilities = supportData
+            ? normalizeFacilities(
+                supportData.elements,
+                lat,
+                lng,
+                supportData?.osm3s?.timestamp_osm_base || ""
+            )
+            : [];
+
+        if (iceData) {
+            nextFacilities.push(...normalizedIceFacilities);
+        } else {
+            nextFacilities.push(...cachedIceFacilities);
         }
 
-        if (facilities.length === 0) {
-            renderFacilities();
-            setFacilityMessage("施設情報を取得できませんでした。地図を動かすか現在地ボタンで再検索できます。", "warning");
-            showToast("施設情報の取得がタイムアウトしました。");
-        } else if (!supportData) {
-            setFacilityMessage("アイス情報を表示中。補助情報の取得はタイムアウトしました。", "warning");
+        if (supportData) {
+            saveFacilityCache(lat, lng, "support", normalizedSupportFacilities);
+            nextFacilities.push(...normalizedSupportFacilities);
         } else {
-            setFacilityMessage("");
+            nextFacilities.push(...cachedSupportFacilities);
+        }
+
+        facilities = deduplicateFacilities(
+            refreshFacilityDistances(nextFacilities, lat, lng)
+        );
+        renderFacilities();
+
+        const iceCount = facilities.filter((facility) =>
+            facility.categories?.includes("ice")
+        ).length;
+        const anyRemoteSuccess = Boolean(iceData || supportData);
+
+        if (anyRemoteSuccess) {
+            lastSuccessfulUpdate = Date.now();
+        }
+
+        if (iceData && supportData) {
+            updateDataFreshness(`${formatClock(lastSuccessfulUpdate)} 更新`, "success");
+            setFacilityMessage(
+                iceCount > 0
+                    ? `1km以内のアイス候補を${iceCount}件見つけました。`
+                    : "1km以内に登録済みのアイス候補は見つかりませんでした。"
+            );
+        } else if (iceData) {
+            updateDataFreshness("補助情報は前回分", "warning");
+            setFacilityMessage(
+                `アイス候補を${iceCount}件表示中。給水・休憩・AEDは取得できなかったため、保存済み情報があれば併用しています。`,
+                "warning"
+            );
+        } else if (supportData) {
+            updateDataFreshness("アイス情報を取得できず", "warning");
+            setFacilityMessage(
+                "アイス情報を取得できませんでした。補助スポットのみ最新情報で表示しています。",
+                "warning"
+            );
+        } else if (facilities.length > 0) {
+            updateDataFreshness("保存済みデータ", "warning");
+            setFacilityMessage(
+                "通信に失敗したため、保存済みまたは公式の情報を表示しています。地図を少し待ってから再度動かしてください。",
+                "warning"
+            );
+        } else {
+            updateDataFreshness("通信エラー", "error");
+            setFacilityMessage(
+                "情報を取得できませんでした。通信状態を確認して地図を動かすか、現在地ボタンで再検索してください。",
+                "warning"
+            );
         }
     } finally {
         if (requestId === facilityRequestId) {
@@ -457,13 +549,14 @@ function buildIceQuery(lat, lng) {
     return `
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
-  nwr["shop"="convenience"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["shop"="supermarket"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["shop"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
-  node["amenity"="vending_machine"]["vending"~"ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["cuisine"~"ice_cream|frozen_yogurt",i](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["ice_cream"="yes"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"(^|;)ice_cream(;|$)",i](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"~"^(convenience|supermarket|department_store)$"](around:${SEARCH_RADIUS},${lat},${lng});
 );
-out center ${OVERPASS_RESULT_LIMIT};
+out center;
     `.trim();
 }
 
@@ -472,47 +565,45 @@ function buildSupportQuery(lat, lng) {
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
   nwr["amenity"="drinking_water"](around:${SEARCH_RADIUS},${lat},${lng});
-  node["amenity"="vending_machine"]["vending"~"drinks|water"](around:${SEARCH_RADIUS},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"(^|;)(drinks|water)(;|$)",i](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["leisure"="park"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["amenity"="shelter"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["amenity"="toilets"](around:${SEARCH_RADIUS},${lat},${lng});
   nwr["emergency"="defibrillator"](around:${SEARCH_RADIUS},${lat},${lng});
 );
-out center ${OVERPASS_RESULT_LIMIT};
+out center;
     `.trim();
 }
 
 async function fetchOverpass(query, externalSignal) {
-    // 公開ミラーを同時に試し、最初に成功した応答だけを使う。
-    // 成功後は残りを中断するため、遅いミラーのタイムアウトを待たない。
+    // 共有APIへの負荷を抑え、失敗したときだけ次のミラーへ進む。
     const groupController = new AbortController();
     const abortFromExternal = () => groupController.abort();
+    const totalTimeoutId = setTimeout(() => groupController.abort(), OVERPASS_TOTAL_TIMEOUT);
     externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
 
-    if (externalSignal?.aborted) {
-        groupController.abort();
-        return null;
-    }
-
     try {
-        return await Promise.any(
-            OVERPASS_ENDPOINTS.map((endpoint) =>
-                requestOverpass(endpoint, query, groupController.signal)
-            )
-        );
-    } catch (error) {
-        if (!externalSignal?.aborted) {
-            console.warn("[IceMap] All Overpass endpoints failed.", error);
+        for (const endpoint of OVERPASS_ENDPOINTS) {
+            if (groupController.signal.aborted) return null;
+            try {
+                return await requestOverpass(endpoint, query, groupController.signal);
+            } catch (error) {
+                if (groupController.signal.aborted) return null;
+            }
         }
-        return null;
     } finally {
-        groupController.abort();
+        clearTimeout(totalTimeoutId);
         externalSignal?.removeEventListener("abort", abortFromExternal);
     }
+
+    console.warn("[IceMap] All Overpass endpoints failed.");
+    return null;
 }
-async function requestOverpass(endpoint, query, groupSignal) {
+
+async function requestOverpass(endpoint, query, externalSignal) {
     const controller = new AbortController();
-    const abortFromGroup = () => controller.abort();
-    groupSignal.addEventListener("abort", abortFromGroup, { once: true });
+    const abortFromExternal = () => controller.abort();
+    externalSignal?.addEventListener("abort", abortFromExternal, { once: true });
     const timeoutId = setTimeout(() => controller.abort(), OVERPASS_REQUEST_TIMEOUT);
 
     try {
@@ -534,50 +625,72 @@ async function requestOverpass(endpoint, query, groupSignal) {
         if (!Array.isArray(data.elements)) {
             throw new Error("Invalid Overpass response");
         }
+        if (data.remark && /runtime error|timed out|out of memory/i.test(data.remark)) {
+            throw new Error(`Incomplete Overpass response: ${data.remark}`);
+        }
         return data;
     } catch (error) {
-        if (!groupSignal.aborted) {
+        if (!externalSignal?.aborted) {
             const reason = error.name === "AbortError" ? "timeout" : error.message;
             console.warn(`[IceMap] Endpoint failed (${reason}): ${endpoint}`);
         }
         throw error;
     } finally {
         clearTimeout(timeoutId);
-        groupSignal.removeEventListener("abort", abortFromGroup);
+        externalSignal?.removeEventListener("abort", abortFromExternal);
     }
 }
-function normalizeFacilities(elements = [], originLat, originLng) {
+function normalizeFacilities(elements = [], originLat, originLng, sourceUpdatedAt = "") {
     return elements.map((element) => {
         const facilityLat = element.lat ?? element.center?.lat;
         const facilityLng = element.lon ?? element.center?.lon;
         const tags = element.tags || {};
-        const category = determineCategory(tags);
+        const categories = determineCategories(tags);
+        const category = categories[0];
         const distance = calculateDistance(originLat, originLng, facilityLat, facilityLng);
+        const address = buildAddress(tags);
+        const registeredName = tags["name:ja"] || tags.name || "";
+        const name = registeredName || tags.brand || tags.operator || `${category.name}（名称未登録）`;
+        const nameSource = registeredName
+            ? "name"
+            : tags.brand
+                ? "brand"
+                : tags.operator
+                    ? "operator"
+                    : "generated";
 
         return {
             id: `${element.type}-${element.id}`,
+            sourceId: `osm:${element.type}/${element.id}`,
             lat: facilityLat,
             lng: facilityLng,
             tags,
+            categories: categories.map((item) => item.key),
+            categoryMeta: Object.fromEntries(categories.map((item) => [item.key, item])),
             category: category.key,
             categoryName: category.name,
             icon: category.icon,
             color: category.color,
-            name: tags.name || tags.operator || `${category.name} (名称未登録)`,
+            confidence: category.confidence || "",
+            confidenceLabel: category.confidenceLabel || "",
+            name,
+            nameSource,
+            address,
+            openingHours: tags.opening_hours || "",
+            sourceName: "OpenStreetMap",
+            sourceUpdatedAt,
+            sourceUrl: `https://www.openstreetmap.org/${element.type}/${element.id}`,
+            officialDesignation: false,
             distance,
             walkMinutes: Math.max(1, Math.round(distance / 80))
         };
     }).filter((facility) =>
         Number.isFinite(facility.lat) &&
         Number.isFinite(facility.lng) &&
-        Number.isFinite(facility.distance)
+        Number.isFinite(facility.distance) &&
+        facility.distance <= SEARCH_RADIUS &&
+        isUsableOsmFacility(facility.tags)
     );
-}
-
-function mergeFacilities(nextFacilities) {
-    const facilityMap = new Map(facilities.map((facility) => [facility.id, facility]));
-    nextFacilities.forEach((facility) => facilityMap.set(facility.id, facility));
-    facilities = Array.from(facilityMap.values()).sort((a, b) => a.distance - b.distance);
 }
 
 function renderFacilities() {
@@ -596,7 +709,7 @@ function clearFacilityDisplay(message) {
     if (listElement) {
         listElement.innerHTML = `
             <div class="facility-loading" role="status">
-                <div class="facility-loading-icon">🍦</div>
+                <div class="facility-loading-icon">ICE</div>
                 <div>${escapeHtml(message)}</div>
             </div>
         `;
@@ -610,6 +723,230 @@ function setFacilityMessage(message, tone = "") {
     messageElement.textContent = message;
     messageElement.dataset.tone = tone;
 }
+
+function updateDataFreshness(text, tone = "") {
+    const element = document.getElementById("dataFreshness");
+    if (!element) return;
+    element.textContent = text;
+    element.dataset.tone = tone;
+}
+
+function updateSearchArea(position) {
+    if (!map || !position) return;
+    const latlng = [position.lat, position.lng];
+
+    if (!searchAreaCircle) {
+        searchAreaCircle = L.circle(latlng, {
+            radius: SEARCH_RADIUS,
+            color: "#49b7ff",
+            weight: 2,
+            dashArray: "7 9",
+            fillColor: "#49b7ff",
+            fillOpacity: 0.045,
+            interactive: false
+        }).addTo(map);
+    } else {
+        searchAreaCircle.setLatLng(latlng);
+        searchAreaCircle.setRadius(SEARCH_RADIUS);
+    }
+}
+
+function facilityCacheKey(lat, lng, segment) {
+    return `${FACILITY_CACHE_PREFIX}${lat.toFixed(3)}:${lng.toFixed(3)}:${SEARCH_RADIUS}:${segment}`;
+}
+
+function readFacilityCache(lat, lng, segment) {
+    try {
+        const key = facilityCacheKey(lat, lng, segment);
+        const raw = sessionStorage.getItem(key);
+        if (!raw) return [];
+        const record = JSON.parse(raw);
+        if (!record?.savedAt || Date.now() - record.savedAt > FACILITY_CACHE_TTL) {
+            sessionStorage.removeItem(key);
+            return [];
+        }
+        return Array.isArray(record.facilities) ? record.facilities : [];
+    } catch {
+        return [];
+    }
+}
+
+function saveFacilityCache(lat, lng, segment, nextFacilities) {
+    try {
+        sessionStorage.setItem(facilityCacheKey(lat, lng, segment), JSON.stringify({
+            savedAt: Date.now(),
+            facilities: nextFacilities
+        }));
+    } catch (error) {
+        console.warn("[IceMap] Facility cache could not be saved.", error);
+    }
+}
+
+function refreshFacilityDistances(nextFacilities, originLat, originLng) {
+    return nextFacilities.map((facility) => {
+        const distance = calculateDistance(originLat, originLng, facility.lat, facility.lng);
+        return {
+            ...facility,
+            distance,
+            walkMinutes: Math.max(1, Math.round(distance / 80))
+        };
+    }).filter((facility) =>
+        Number.isFinite(facility.distance) && facility.distance <= SEARCH_RADIUS
+    );
+}
+
+function getOfficialFacilities(originLat, originLng) {
+    if (typeof FACILITIES === "undefined" || !Array.isArray(FACILITIES)) return [];
+
+    return FACILITIES.map((entry) => {
+        const distance = calculateDistance(originLat, originLng, entry.lat, entry.lng);
+        return {
+            id: `official-${entry.id}`,
+            sourceId: `toyota:${entry.id}`,
+            lat: entry.lat,
+            lng: entry.lng,
+            tags: {},
+            categories: ["park"],
+            categoryMeta: {
+                park: {
+                    key: "park",
+                    name: "公式クーリングシェルター",
+                    icon: "COOL",
+                    color: "#26765d",
+                    confidence: "official",
+                    confidenceLabel: "自治体公式"
+                }
+            },
+            category: "park",
+            categoryName: "公式クーリングシェルター",
+            icon: "COOL",
+            color: "#26765d",
+            confidence: "official",
+            confidenceLabel: "自治体公式",
+            name: entry.name,
+            nameSource: "official",
+            address: entry.address || "",
+            openingHours: entry.openingHoursText || "",
+            closedDays: entry.closedDays || "",
+            sourceName: entry.sourceName,
+            sourceUpdatedAt: entry.sourceUpdatedAt,
+            sourceUrl: entry.sourceUrl,
+            officialDesignation: true,
+            distance,
+            walkMinutes: Math.max(1, Math.round(distance / 80))
+        };
+    }).filter((facility) => facility.distance <= SEARCH_RADIUS);
+}
+
+function deduplicateFacilities(nextFacilities) {
+    const bySourceId = new Map();
+
+    nextFacilities.forEach((facility) => {
+        const sourceKey = facility.sourceId || facility.id;
+        const existing = bySourceId.get(sourceKey);
+        if (!existing || compareFacilityQuality(facility, existing) > 0) {
+            bySourceId.set(sourceKey, facility);
+        }
+    });
+
+    const deduplicated = [];
+    Array.from(bySourceId.values())
+        .sort((a, b) => a.distance - b.distance)
+        .forEach((facility) => {
+            const nameKey = normalizeFacilityName(facility.name);
+            const duplicateIndex = deduplicated.findIndex((existing) =>
+                nameKey &&
+                ["name", "official"].includes(facility.nameSource) &&
+                ["name", "official"].includes(existing.nameSource) &&
+                nameKey === normalizeFacilityName(existing.name) &&
+                facility.categories.some((category) => existing.categories.includes(category)) &&
+                calculateDistance(facility.lat, facility.lng, existing.lat, existing.lng) <= 25
+            );
+
+            if (duplicateIndex === -1) {
+                deduplicated.push(facility);
+                return;
+            }
+
+            const existing = deduplicated[duplicateIndex];
+            const richer = compareFacilityQuality(facility, existing) > 0
+                ? facility
+                : existing;
+            deduplicated[duplicateIndex] = {
+                ...richer,
+                categories: Array.from(new Set([...existing.categories, ...facility.categories])),
+                categoryMeta: richer === facility
+                    ? {
+                        ...(existing.categoryMeta || {}),
+                        ...(facility.categoryMeta || {})
+                    }
+                    : {
+                        ...(facility.categoryMeta || {}),
+                        ...(existing.categoryMeta || {})
+                    }
+            };
+        });
+
+    return deduplicated.sort((a, b) => a.distance - b.distance);
+}
+
+function normalizeFacilityName(value = "") {
+    return String(value)
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/\s+/g, "")
+        .replace(/[・･\-ー＿_]/g, "");
+}
+
+function facilityDetailScore(facility) {
+    return [
+        facility.officialDesignation ? 8 : 0,
+        facility.confidence === "confirmed" ? 4 : 0,
+        facility.name && !facility.name.includes("名称未登録") ? 2 : 0,
+        facility.address ? 1 : 0,
+        facility.openingHours ? 1 : 0,
+        facility.sourceUpdatedAt ? 1 : 0
+    ].reduce((sum, score) => sum + score, 0);
+}
+
+function compareFacilityQuality(left, right) {
+    const detailDifference = facilityDetailScore(left) - facilityDetailScore(right);
+    if (detailDifference !== 0) return detailDifference;
+    return facilityTimestamp(left) - facilityTimestamp(right);
+}
+
+function facilityTimestamp(facility) {
+    const timestamp = Date.parse(facility.sourceUpdatedAt || "");
+    return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function isUsableOsmFacility(tags = {}) {
+    const access = String(tags.access || "").toLowerCase();
+    return !["no", "private"].includes(access) &&
+        tags.disused !== "yes" &&
+        tags.abandoned !== "yes" &&
+        tags.shop !== "vacant";
+}
+
+function formatClock(timestamp) {
+    if (!timestamp) return "最新";
+    return new Intl.DateTimeFormat("ja-JP", {
+        hour: "2-digit",
+        minute: "2-digit"
+    }).format(timestamp);
+}
+
+function buildAddress(tags = {}) {
+    if (tags["addr:full"]) return tags["addr:full"];
+    return [
+        tags["addr:province"],
+        tags["addr:city"],
+        tags["addr:suburb"],
+        tags["addr:quarter"],
+        tags["addr:street"],
+        tags["addr:housenumber"]
+    ].filter(Boolean).join("");
+}
 /*======================================================================
     カテゴリ判別ヘルパー
 ======================================================================*/
@@ -617,26 +954,56 @@ function setFacilityMessage(message, tone = "") {
  * 役割: OSMタグ情報からカテゴリ・アイコン・カラーを判定する
  * Version: 1.0.0
  */
-function determineCategory(tags = {}) {
-    if (tags.emergency === "defibrillator") {
-        return { key: "aed", name: "AED", icon: "❤️", color: "#ff4d4d" };
+function determineCategories(tags = {}) {
+    const categories = [];
+    const cuisine = String(tags.cuisine || "");
+    const vending = String(tags.vending || "");
+    const explicitIce =
+        tags.shop === "ice_cream" ||
+        tags.amenity === "ice_cream" ||
+        tags.ice_cream === "yes" ||
+        tokenListIncludes(cuisine, "ice_cream") ||
+        tokenListIncludes(cuisine, "frozen_yogurt") ||
+        (tags.amenity === "vending_machine" && tokenListIncludes(vending, "ice_cream"));
+    const likelyIce = ["convenience", "supermarket", "department_store"].includes(tags.shop);
+
+    if (explicitIce || likelyIce) {
+        categories.push({
+            key: "ice",
+            name: explicitIce ? "アイス専門・明記あり" : "アイス販売候補",
+            icon: "ICE",
+            color: explicitIce ? "#a9364a" : "#176f9f",
+            confidence: explicitIce ? "confirmed" : "likely",
+            confidenceLabel: explicitIce ? "専門・明記あり" : "販売候補"
+        });
     }
-    if (["convenience", "supermarket", "ice_cream"].includes(tags.shop) || tags.amenity === "ice_cream" || (tags.amenity === "vending_machine" && /ice_cream/.test(tags.vending || ""))) {
-        return { key: "ice", name: "アイス販売店", icon: `<img src="images/ice_cream_icon.svg" alt="アイス" style="width: 20px; height: 20px; vertical-align: middle;">`, color: "#00aaff" };
+    if (
+        tags.amenity === "drinking_water" ||
+        (tags.amenity === "vending_machine" &&
+            (tokenListIncludes(vending, "drinks") || tokenListIncludes(vending, "water")))
+    ) {
+        categories.push({ key: "drink", name: "給水・飲料", icon: "H₂O", color: "#315f83" });
     }
-    if (tags.amenity === "drinking_water") {
-        return { key: "drink", name: "給水所", icon: "🥤", color: "#00bfff" };
-    }
-    if (tags.amenity === "vending_machine") {
-        return { key: "drink", name: "自販機", icon: "🥤", color: "#33bbff" };
-    }
-    if (tags.leisure === "park" || tags.amenity === "bench" || tags.amenity === "shelter" || tags.building === "gazebo") {
-        return { key: "park", name: "休憩スポット", icon: "🌳", color: "#2ecc71" };
+    if (tags.leisure === "park" || tags.amenity === "shelter") {
+        categories.push({ key: "park", name: "休憩スポット", icon: "REST", color: "#26765d" });
     }
     if (tags.amenity === "toilets") {
-        return { key: "toilet", name: "トイレ", icon: "🚻", color: "#9b59b6" };
+        categories.push({ key: "toilet", name: "トイレ", icon: "WC", color: "#63458f" });
     }
-    return { key: "other", name: "スポット", icon: "📍", color: "#3498db" };
+    if (tags.emergency === "defibrillator") {
+        categories.push({ key: "aed", name: "AED", icon: "AED", color: "#a82d45" });
+    }
+
+    return categories.length > 0
+        ? categories
+        : [{ key: "other", name: "スポット", icon: "SPOT", color: "#527083" }];
+}
+
+function tokenListIncludes(value, token) {
+    return String(value)
+        .split(";")
+        .map((part) => part.trim().toLowerCase())
+        .includes(token);
 }
 
 
@@ -689,54 +1056,38 @@ function escapeHtml(value) {
 function createFacilityMarkers() {
     if (!map) return;
 
-    // 既存マーカー削除
     facilityMarkers.forEach((m) => map.removeLayer(m));
     facilityMarkers = [];
 
     const filtered = getFilteredFacilities();
 
     filtered.forEach((facility) => {
-        // カスタムDivIcon作成
+        const presentation = getFacilityPresentation(facility);
         const customIcon = L.divIcon({
             className: "custom-map-pin",
-            html: `<div style="
-                background: ${facility.color};
-                color: #fff;
-                width: 32px;
-                height: 32px;
-                border-radius: 50%;
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                font-size: 16px;
-                box-shadow: 0 2px 6px rgba(0,0,0,0.3);
-                border: 2px solid #fff;
-            ">${facility.icon}</div>`,
-            iconSize: [32, 32],
-            iconAnchor: [16, 16]
+            html: `<div class="map-pin" style="--pin-color:${presentation.color}"><span>${escapeHtml(presentation.icon)}</span></div>`,
+            iconSize: [44, 44],
+            iconAnchor: [22, 42],
+            popupAnchor: [0, -36]
         });
 
-        const marker = L.marker([facility.lat, facility.lng], { icon: customIcon }).addTo(map);
-
-        // 外部データ由来の施設名はHTML用にエスケープし、イベント引数はURLエンコードする
-        const safeName = escapeHtml(facility.name);
-        const encodedName = encodeURIComponent(facility.name).replace(/'/g, "%27");
-
-        // ポップアップ内容
-        const popupContent = `
-            <div style="font-family: sans-serif; padding: 4px;">
-                <div style="font-size: 11px; color: #666;">${facility.categoryName}</div>
-                <strong style="font-size: 14px; color: #2c3e50;">${safeName}</strong>
-                <div style="font-size: 12px; margin-top: 4px; color: #0088ff;">徒歩約 ${facility.walkMinutes} 分 (${facility.distance}m)</div>
-                <button onclick="openRouteNavigation(${facility.lat}, ${facility.lng}, decodeURIComponent('${encodedName}'))"
-                    style="margin-top: 8px; width: 100%; background: #0099ff; color: #fff; border: none; padding: 6px; border-radius: 4px; font-weight: bold; cursor: pointer;">
-                    🗺️ ルート案内
-                </button>
-            </div>
+        const marker = L.marker([facility.lat, facility.lng], {
+            icon: customIcon,
+            title: facility.name,
+            alt: `${facility.name}の地図マーカー`
+        }).addTo(map);
+        const popup = document.createElement("div");
+        popup.className = "ice-popup";
+        popup.innerHTML = `
+            <div class="ice-popup-kicker">${escapeHtml(presentation.name)}</div>
+            <strong>${escapeHtml(facility.name)}</strong>
+            <div class="ice-popup-meta">直線 ${formatDistance(facility.distance)}・徒歩目安 約${facility.walkMinutes}分</div>
+            <button type="button" class="ice-popup-route">ここへナビ</button>
         `;
-        marker.bindPopup(popupContent);
-
-        // クリック時
+        popup.querySelector(".ice-popup-route")?.addEventListener("click", () => {
+            openRouteNavigation(facility.lat, facility.lng, facility.name);
+        });
+        marker.bindPopup(popup);
         marker.on("click", () => {
             highlightCard(facility.id);
         });
@@ -760,68 +1111,86 @@ function createFacilityCards() {
 
     if (!listElement) return;
 
-    listElement.innerHTML = "";
+    const matching = getMatchingFacilities();
     const filtered = getFilteredFacilities();
+    listElement.innerHTML = "";
+    updateSheetTitle();
 
     if (countElement) {
-        countElement.textContent = `${filtered.length}件`;
+        countElement.textContent = matching.length > filtered.length
+            ? `${filtered.length}/${matching.length}件`
+            : `${filtered.length}件`;
     }
 
     if (filtered.length === 0) {
         listElement.innerHTML = `
-            <div style="text-align: center; padding: 32px 16px; color: #7f8c8d;">
-                <div style="font-size: 32px; margin-bottom: 8px;">🍦</div>
-                周辺に対象のスポットが見つかりませんでした。
+            <div class="empty-results">
+                <div>
+                    <span class="facility-card-icon">ICE</span>
+                    <strong>この1km圏内では見つかりませんでした</strong>
+                    地図を動かすと、その中央から自動でもう一度探します。
+                </div>
             </div>
         `;
         return;
     }
 
     filtered.forEach((facility) => {
-        const safeName = escapeHtml(facility.name);
-        const encodedName = encodeURIComponent(facility.name).replace(/'/g, "%27");
-        const card = document.createElement("div");
+        const presentation = getFacilityPresentation(facility);
+        const card = document.createElement("article");
         card.className = "facility-card";
         card.id = `card-${facility.id}`;
-        card.style.cssText = `
-            background: #ffffff;
-            border-radius: 12px;
-            padding: 14px 16px;
-            margin-bottom: 12px;
-            box-shadow: 0 2px 8px rgba(0,0,0,0.06);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            border-left: 5px solid ${facility.color};
-            transition: transform 0.2s, box-shadow 0.2s;
-        `;
+        card.style.setProperty("--facility-color", presentation.color);
+        const detailLines = [
+            facility.address || "",
+            facility.openingHours
+                ? `${facility.officialDesignation ? "開放" : "営業時間"}: ${facility.openingHours}`
+                : "",
+            facility.closedDays ? `休止日: ${facility.closedDays}` : ""
+        ].filter(Boolean);
+        const confidenceClass = presentation.confidence === "likely" ? "likely" : "";
+        const confidenceChip = presentation.confidenceLabel
+            ? `<span class="accuracy-chip ${confidenceClass}">${escapeHtml(presentation.confidenceLabel)}</span>`
+            : "";
+        const sourceDate = formatSourceDate(facility.sourceUpdatedAt);
+        const sourceLabel = [
+            facility.sourceName || "出典",
+            sourceDate ? `${sourceDate}更新` : ""
+        ].filter(Boolean).join("・");
+        const sourceLink = facility.sourceUrl
+            ? `<a class="facility-source" href="${escapeHtml(facility.sourceUrl)}" target="_blank" rel="noopener noreferrer">出典: ${escapeHtml(sourceLabel)}</a>`
+            : "";
 
         card.innerHTML = `
-            <div style="flex: 1; min-width: 0; padding-right: 12px;">
-                <div style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: #7f8c8d; margin-bottom: 4px;">
-                    <span>${facility.icon}</span>
-                    <span>${facility.categoryName}</span>
+            <span class="facility-card-icon" aria-hidden="true">${escapeHtml(presentation.icon)}</span>
+            <div class="facility-card-body">
+                <div class="facility-card-kicker">
+                    <span>${escapeHtml(presentation.name)}</span>
+                    ${confidenceChip}
                 </div>
-                <div style="font-size: 15px; font-weight: bold; color: #2c3e50; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">
-                    ${safeName}
+                <h3 class="facility-card-name">${escapeHtml(facility.name)}</h3>
+                <div class="facility-card-meta">
+                    <span class="facility-card-distance">直線 ${formatDistance(facility.distance)}</span>
+                    <span>徒歩目安 約${facility.walkMinutes}分</span>
                 </div>
-                <div style="font-size: 13px; color: #0088ff; margin-top: 4px; font-weight: 500;">
-                    徒歩約 ${facility.walkMinutes} 分 <span style="font-size: 11px; color: #95a5a6;">(${facility.distance}m)</span>
-                </div>
+                ${detailLines.map((line) => `<div class="facility-card-detail">${escapeHtml(line)}</div>`).join("")}
+                ${sourceLink}
             </div>
-            <div>
-                <button class="nav-btn" onclick="openRouteNavigation(${facility.lat}, ${facility.lng}, decodeURIComponent('${encodedName}'))"
-                    style="background: #e6f4ff; color: #0088ff; border: 1px solid #b3d9ff; padding: 8px 12px; border-radius: 8px; font-weight: bold; font-size: 13px; cursor: pointer; display: flex; align-items: center; gap: 4px;">
-                    <span>🗺️</span>
-                    <span>ルート</span>
-                </button>
+            <div class="facility-card-actions">
+                <button type="button" class="map-btn" aria-label="${escapeHtml(facility.name)}を地図で見る">地図</button>
+                <button type="button" class="nav-btn" aria-label="${escapeHtml(facility.name)}までナビを開く">ナビ</button>
             </div>
         `;
 
-        // カードクリックで地図移動
-        card.addEventListener("click", (e) => {
-            if (e.target.closest(".nav-btn")) return;
+        card.querySelector(".map-btn")?.addEventListener("click", () => {
             map.flyTo([facility.lat, facility.lng], 17, { animate: true, duration: 0.8 });
+            const marker = facilityMarkers.find((item) =>
+                item.getLatLng().lat === facility.lat && item.getLatLng().lng === facility.lng
+            );
+            marker?.openPopup();
+        });
+        card.querySelector(".nav-btn")?.addEventListener("click", () => {
+            openRouteNavigation(facility.lat, facility.lng, facility.name);
         });
 
         listElement.appendChild(card);
@@ -837,8 +1206,57 @@ function createFacilityCards() {
  * Version: 1.0.0
  */
 function getFilteredFacilities() {
+    const matching = getMatchingFacilities();
+    const limit = activeFilter === "all" ? DISPLAY_LIMIT_ALL : DISPLAY_LIMIT_PER_CATEGORY;
+    return matching.slice(0, limit);
+}
+
+function getMatchingFacilities() {
     if (activeFilter === "all") return facilities;
-    return facilities.filter((f) => f.category === activeFilter);
+    return facilities.filter((facility) => facility.categories?.includes(activeFilter));
+}
+
+function getFacilityPresentation(facility) {
+    const presentationKey = activeFilter !== "all" && facility.categories?.includes(activeFilter)
+        ? activeFilter
+        : facility.category;
+    return facility.categoryMeta?.[presentationKey] || {
+        key: facility.category,
+        name: facility.categoryName,
+        icon: facility.icon,
+        color: facility.color,
+        confidence: facility.confidence || "",
+        confidenceLabel: facility.confidenceLabel || ""
+    };
+}
+
+function updateSheetTitle() {
+    const titleElement = document.getElementById("sheetTitle");
+    if (!titleElement) return;
+    const titles = {
+        all: "近くのスポット",
+        ice: "近くのアイス候補",
+        drink: "近くの給水・飲料",
+        park: "近くの休憩スポット",
+        toilet: "近くのトイレ",
+        aed: "近くのAED"
+    };
+    titleElement.textContent = titles[activeFilter] || "近くのスポット";
+}
+
+function formatDistance(distance) {
+    return distance < 1000 ? `${distance}m` : `${(distance / 1000).toFixed(1)}km`;
+}
+
+function formatSourceDate(value) {
+    if (!value) return "";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    return new Intl.DateTimeFormat("ja-JP", {
+        year: "numeric",
+        month: "numeric",
+        day: "numeric"
+    }).format(date);
 }
 
 
@@ -854,12 +1272,10 @@ function highlightCard(facilityId) {
     if (!card) return;
 
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    card.style.transform = "scale(1.02)";
-    card.style.boxShadow = "0 4px 12px rgba(0, 136, 255, 0.3)";
+    card.classList.add("is-highlighted");
 
     setTimeout(() => {
-        card.style.transform = "none";
-        card.style.boxShadow = "0 2px 8px rgba(0,0,0,0.06)";
+        card.classList.remove("is-highlighted");
     }, 1200);
 }
 
@@ -888,46 +1304,6 @@ function openRouteNavigation(lat, lng, name) {
     const navigationWindow = window.open(url, "_blank", "noopener,noreferrer");
     if (!navigationWindow) {
         window.location.href = url;
-    }
-}
-
-
-/*======================================================================
-    熱中症・アイス必要度算出
-======================================================================*/
-/**
- * 役割: 親しみやすい表現で「アイス必要度 🍨」および熱中症目安を表示する
- * Version: 1.0.0
- * 処理内容: 時間帯や時期等に応じたアイス度(1〜5)の計算とヘッダー描画
- * 注意事項: 危険を煽らないコンセプトに基づきソフトな言葉で表現する。
- */
-function updateHeatStatus() {
-    const iceElement = document.getElementById("statusIce");
-    const wbgtElement = document.getElementById("statusWBGT");
-
-    // 現在時間に基づく簡易的な暑さ目安ロジック (夏場の想定)
-    const hour = new Date().getHours();
-    let level = 3; // デフォルト
-
-    if (hour >= 11 && hour <= 15) {
-        level = 5; // 日中ピーク
-    } else if (hour >= 9 && hour <= 17) {
-        level = 4;
-    } else if (hour >= 7 && hour <= 19) {
-        level = 3;
-    } else {
-        level = 2;
-    }
-
-    const iceIcons = `🍨 × ${level}`;
-
-    if (iceElement) {
-        iceElement.textContent = iceIcons;
-        iceElement.title = `アイス必要度: レベル ${level}`;
-    }
-
-    if (wbgtElement) {
-        wbgtElement.textContent = `快適度: 涼感チェック`;
     }
 }
 
@@ -965,6 +1341,8 @@ function registerEvents() {
     if (currentBtn) {
         currentBtn.addEventListener("click", async () => {
             currentBtn.disabled = true;
+            draggedMapPendingSearch = false;
+            clearTimeout(dragSearchTimer);
             facilitySearchController?.abort();
             try {
                 await initializeLocation();
@@ -981,8 +1359,12 @@ function registerEvents() {
     const filterChips = document.querySelectorAll("#filterBar .chip");
     filterChips.forEach((chip) => {
         chip.addEventListener("click", () => {
-            filterChips.forEach((c) => c.classList.remove("active"));
+            filterChips.forEach((item) => {
+                item.classList.remove("active");
+                item.setAttribute("aria-pressed", "false");
+            });
             chip.classList.add("active");
+            chip.setAttribute("aria-pressed", "true");
 
             activeFilter = chip.dataset.filter || "all";
             console.log(`[IceMap] Active filter changed to: ${activeFilter}`);
@@ -1019,13 +1401,28 @@ function registerEvents() {
 function showLoading(show, message = "読み込み中...") {
     const loadingScreen = document.getElementById("loadingScreen");
     if (!loadingScreen) return;
+    const backgroundElements = document.querySelectorAll(
+        "body > :not(#loadingScreen):not(script)"
+    );
 
     if (show) {
         const textElem = loadingScreen.querySelector("h2");
         if (textElem) textElem.textContent = message;
         loadingScreen.style.display = "flex";
-} else {
+        loadingScreen.setAttribute("aria-hidden", "false");
+        loadingScreen.setAttribute("aria-busy", "true");
+        document.body.setAttribute("aria-busy", "true");
+        backgroundElements.forEach((element) => {
+            element.inert = true;
+        });
+    } else {
         loadingScreen.style.display = "none";
+        loadingScreen.setAttribute("aria-hidden", "true");
+        loadingScreen.setAttribute("aria-busy", "false");
+        document.body.setAttribute("aria-busy", "false");
+        backgroundElements.forEach((element) => {
+            element.inert = false;
+        });
         scheduleMapResize(0);
         scheduleMapResize(250);
     }
