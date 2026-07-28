@@ -73,7 +73,8 @@
         display: none;
     }
 
-    .radiusBadge strong {
+    .radiusBadge select {
+        min-width: 51px;
         font-size: 13px;
     }
 
@@ -116,15 +117,23 @@
     }
 
     #sheet {
-        height: min(38dvh, 330px);
-        min-height: 230px;
+        height: 112px;
+        min-height: 112px;
         max-height: calc(100dvh - env(safe-area-inset-top, 0px) - 86px);
+        overflow: hidden;
         border-radius: 22px 22px 0 0;
         transition: height 0.25s ease;
     }
 
     #sheet.expanded {
         height: min(72dvh, 620px);
+        min-height: 230px;
+    }
+
+    #sheet:not(.expanded) #messageArea,
+    #sheet:not(.expanded) .dataNotice,
+    #sheet:not(.expanded) #cardList {
+        display: none;
     }
 
     .sheetHandle {
@@ -215,7 +224,7 @@
 
     .utilityRail {
         right: 10px;
-        bottom: calc(min(38dvh, 330px) + 14px);
+        bottom: 126px;
         transition: opacity 0.2s ease;
     }
 
@@ -319,35 +328,72 @@
     }
 
     #sheet {
-        height: min(36dvh, 260px);
-        min-height: 205px;
+        height: 108px;
+        min-height: 108px;
     }
 
     #sheet.expanded {
         height: 66dvh;
+        min-height: 205px;
     }
 
     .utilityRail {
-        bottom: calc(min(36dvh, 260px) + 12px);
+        bottom: 120px;
+    }
+}
+
+@media (min-width: 601px) and (max-width: 899px) and (min-height: 501px) {
+    #sheet {
+        height: 116px;
+        min-height: 116px;
+        overflow: hidden;
+        transition: height 0.25s ease;
+    }
+
+    #sheet.expanded {
+        height: min(72dvh, 620px);
+        min-height: 240px;
+    }
+
+    #sheet:not(.expanded) #messageArea,
+    #sheet:not(.expanded) .dataNotice,
+    #sheet:not(.expanded) #cardList {
+        display: none;
+    }
+
+    .utilityRail {
+        bottom: 130px;
+    }
+
+    .sheet-expanded .utilityRail {
+        opacity: 0;
+        pointer-events: none;
     }
 }
 
 @media (min-width: 601px) and (max-width: 899px) and (max-height: 500px) {
     #sheet {
-        top: 152px;
+        top: auto;
         right: 8px;
         bottom: 8px;
         left: auto;
         width: min(42vw, 340px);
-        height: auto;
+        height: 108px;
         min-height: 0;
         max-height: none;
+        overflow: hidden;
         border-radius: 20px;
     }
 
     #sheet.expanded {
-        top: 88px;
+        top: 152px;
         height: auto;
+    }
+
+    #sheet:not(.expanded) #messageArea,
+    #sheet:not(.expanded) .dataNotice,
+    #sheet:not(.expanded) #cardList {
+        display: none;
     }
 
     .sheetHeader {
@@ -364,7 +410,12 @@
 
     .utilityRail {
         right: calc(min(42vw, 340px) + 20px);
-        bottom: 12px;
+        bottom: 124px;
+    }
+
+    .sheet-expanded .utilityRail {
+        opacity: 0;
+        pointer-events: none;
     }
 }
 

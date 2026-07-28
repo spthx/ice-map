@@ -36,7 +36,9 @@ const DEFAULT_LNG = 139.767125;
 const DEFAULT_ZOOM = 15;
 
 // 検索・位置情報設定
-const SEARCH_RADIUS = 1000;
+const SEARCH_RADIUS_OPTIONS = [300, 500, 1000, 1500];
+const DEFAULT_SEARCH_RADIUS = 1000;
+const SEARCH_RADIUS_STORAGE_KEY = "icemap:search-radius:v1";
 const MAP_SEARCH_DEBOUNCE = 650;
 const LOCATION_TIMEOUT = 8000;
 const LOCATION_MAX_AGE = 300000;
@@ -46,7 +48,7 @@ const OVERPASS_QUERY_TIMEOUT = 8;
 const DISPLAY_LIMIT_PER_CATEGORY = 80;
 const DISPLAY_LIMIT_ALL = 120;
 const FACILITY_CACHE_TTL = 15 * 60 * 1000;
-const FACILITY_CACHE_PREFIX = "icemap:facilities:v2:";
+const FACILITY_CACHE_PREFIX = "icemap:facilities:v3:";
 
 // 公開Overpass API。短い上限時間で順番にフォールバックする。
 const OVERPASS_ENDPOINTS = [
@@ -73,6 +75,9 @@ let searchAreaCircle = null;
 
 // 現在地座標データ { lat, lng, accuracy }
 let currentPosition = null;
+let activeSearchPosition = null;
+let activeSearchOriginLabel = "現在地";
+let searchRadius = DEFAULT_SEARCH_RADIUS;
 
 // 全取得施設データ一覧
 let facilities = [];
@@ -116,6 +121,7 @@ async function initApp() {
     console.log("[IceMap] Initializing application...");
 
     try {
+        initializeSearchRadius();
         await initMap();
         // 通信待ちの前に操作可能にする。
         registerEvents();
@@ -184,6 +190,9 @@ async function initMap() {
         clearTimeout(dragSearchTimer);
         facilitySearchController?.abort();
         updateDataFreshness("移動先を確認中", "loading");
+        if (window.matchMedia("(max-width: 899px)").matches) {
+            setSheetExpanded(false);
+        }
     });
 
     map.on("moveend", () => {
@@ -224,6 +233,35 @@ function registerMapResizeHandling() {
     }
 }
 
+function initializeSearchRadius() {
+    try {
+        const savedRadius = Number(localStorage.getItem(SEARCH_RADIUS_STORAGE_KEY));
+        if (SEARCH_RADIUS_OPTIONS.includes(savedRadius)) {
+            searchRadius = savedRadius;
+        }
+    } catch {
+        searchRadius = DEFAULT_SEARCH_RADIUS;
+    }
+    updateSearchRadiusUi();
+}
+
+function updateSearchRadiusUi() {
+    const radiusSelect = document.getElementById("radiusSelect");
+    const radiusLabel = document.getElementById("searchRadiusLabel");
+    if (radiusSelect) radiusSelect.value = String(searchRadius);
+    if (radiusLabel) {
+        radiusLabel.textContent = `この場所から${formatSearchRadius(searchRadius)}`;
+    }
+}
+
+function formatSearchRadius(radius) {
+    if (radius >= 1000) {
+        const kilometers = radius / 1000;
+        return `${Number.isInteger(kilometers) ? kilometers : kilometers.toFixed(1)}km`;
+    }
+    return `${radius}m`;
+}
+
 function scheduleMapCenterSearch() {
     clearTimeout(dragSearchTimer);
     dragSearchTimer = setTimeout(() => {
@@ -235,8 +273,8 @@ function scheduleMapCenterSearch() {
             accuracy: 0
         };
 
-        updateLocationHeaderName("地図中央から1km");
-        showToast("地図中央から1km圏内を検索します。");
+        updateSearchOriginLabel("地図中央");
+        showToast(`地図中央から${formatSearchRadius(searchRadius)}圏内を検索します。`);
         loadFacilities(searchCenter);
     }, MAP_SEARCH_DEBOUNCE);
 }
@@ -256,7 +294,7 @@ async function initializeLocation() {
     if (!navigator.geolocation) {
         console.warn("[IceMap] Geolocation API is not supported.");
         currentPosition = { lat: DEFAULT_LAT, lng: DEFAULT_LNG, accuracy: 100 };
-        updateLocationHeaderName("東京駅から1km");
+        updateSearchOriginLabel("東京駅");
         updateUserMarker();
         moveToCurrentLocation();
         showToast("位置情報に対応していないため、標準位置を表示します。");
@@ -279,7 +317,7 @@ async function initializeLocation() {
                 console.log("[IceMap] Current location acquired:", currentPosition);
 
                 // UI表記更新
-                updateLocationHeaderName("現在地から1km");
+                updateSearchOriginLabel("現在地");
 
                 // マーカー描画とカメラ移動
                 updateUserMarker();
@@ -291,7 +329,7 @@ async function initializeLocation() {
             // エラー時
             (error) => {
                 console.warn("[IceMap] Geolocation failed:", error.code, error.message);
-                updateLocationHeaderName("東京駅から1km");
+                updateSearchOriginLabel("東京駅");
 
                 // デフォルト座標を基準位置にセット
                 currentPosition = {
@@ -418,28 +456,34 @@ async function loadFacilities(searchPosition = currentPosition) {
     facilitiesLoading = true;
     const lat = searchPosition.lat;
     const lng = searchPosition.lng;
-    const cachedIceFacilities = readFacilityCache(lat, lng, "ice");
-    const cachedSupportFacilities = readFacilityCache(lat, lng, "support");
+    const radius = searchRadius;
+    activeSearchPosition = {
+        lat,
+        lng,
+        accuracy: searchPosition.accuracy || 0
+    };
+    const cachedIceFacilities = readFacilityCache(lat, lng, "ice", radius);
+    const cachedSupportFacilities = readFacilityCache(lat, lng, "support", radius);
     const cachedFacilities = deduplicateFacilities([
         ...cachedIceFacilities,
         ...cachedSupportFacilities
     ]);
-    const officialFacilities = getOfficialFacilities(lat, lng);
+    const officialFacilities = getOfficialFacilities(lat, lng, radius);
 
-    updateSearchArea(searchPosition);
+    updateSearchArea(searchPosition, radius);
     updateDataFreshness("検索中", "loading");
 
     if (cachedFacilities.length > 0) {
-        facilities = refreshFacilityDistances(cachedFacilities, lat, lng);
+        facilities = refreshFacilityDistances(cachedFacilities, lat, lng, radius);
         renderFacilities();
         setFacilityMessage("保存済みの結果を表示しながら、最新情報を確認しています。");
     } else {
-        clearFacilityDisplay("地図中央から1km以内を検索しています…");
+        clearFacilityDisplay(`${formatSearchRadius(radius)}以内を検索しています…`);
     }
 
     try {
-        const icePromise = fetchOverpass(buildIceQuery(lat, lng), signal);
-        const supportPromise = fetchOverpass(buildSupportQuery(lat, lng), signal);
+        const icePromise = fetchOverpass(buildIceQuery(lat, lng, radius), signal);
+        const supportPromise = fetchOverpass(buildSupportQuery(lat, lng, radius), signal);
         const iceData = await icePromise;
         if (signal.aborted || requestId !== facilityRequestId) return;
         const normalizedIceFacilities = iceData
@@ -447,16 +491,17 @@ async function loadFacilities(searchPosition = currentPosition) {
                 iceData.elements,
                 lat,
                 lng,
-                iceData?.osm3s?.timestamp_osm_base || ""
+                iceData?.osm3s?.timestamp_osm_base || "",
+                radius
             )
             : [];
 
         if (iceData) {
-            saveFacilityCache(lat, lng, "ice", normalizedIceFacilities);
+            saveFacilityCache(lat, lng, "ice", normalizedIceFacilities, radius);
             facilities = deduplicateFacilities([
                 ...officialFacilities,
                 ...normalizedIceFacilities,
-                ...refreshFacilityDistances(cachedSupportFacilities, lat, lng)
+                ...refreshFacilityDistances(cachedSupportFacilities, lat, lng, radius)
             ]);
             renderFacilities();
             const provisionalIceCount = facilities.filter((facility) =>
@@ -476,7 +521,8 @@ async function loadFacilities(searchPosition = currentPosition) {
                 supportData.elements,
                 lat,
                 lng,
-                supportData?.osm3s?.timestamp_osm_base || ""
+                supportData?.osm3s?.timestamp_osm_base || "",
+                radius
             )
             : [];
 
@@ -487,14 +533,14 @@ async function loadFacilities(searchPosition = currentPosition) {
         }
 
         if (supportData) {
-            saveFacilityCache(lat, lng, "support", normalizedSupportFacilities);
+            saveFacilityCache(lat, lng, "support", normalizedSupportFacilities, radius);
             nextFacilities.push(...normalizedSupportFacilities);
         } else {
             nextFacilities.push(...cachedSupportFacilities);
         }
 
         facilities = deduplicateFacilities(
-            refreshFacilityDistances(nextFacilities, lat, lng)
+            refreshFacilityDistances(nextFacilities, lat, lng, radius)
         );
         renderFacilities();
 
@@ -511,8 +557,8 @@ async function loadFacilities(searchPosition = currentPosition) {
             updateDataFreshness(`${formatClock(lastSuccessfulUpdate)} 更新`, "success");
             setFacilityMessage(
                 iceCount > 0
-                    ? `1km以内のアイス候補を${iceCount}件見つけました。`
-                    : "1km以内に登録済みのアイス候補は見つかりませんでした。"
+                    ? `${formatSearchRadius(radius)}以内のアイス候補を${iceCount}件見つけました。`
+                    : `${formatSearchRadius(radius)}以内に登録済みのアイス候補は見つかりませんでした。`
             );
         } else if (iceData) {
             updateDataFreshness("補助情報は前回分", "warning");
@@ -545,31 +591,31 @@ async function loadFacilities(searchPosition = currentPosition) {
         }
     }
 }
-function buildIceQuery(lat, lng) {
+function buildIceQuery(lat, lng, radius = searchRadius) {
     return `
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
-  nwr["shop"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="ice_cream"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["cuisine"~"ice_cream|frozen_yogurt",i](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["ice_cream"="yes"](around:${SEARCH_RADIUS},${lat},${lng});
-  node["amenity"="vending_machine"]["vending"~"(^|;)ice_cream(;|$)",i](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["shop"~"^(convenience|supermarket|department_store)$"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["shop"="ice_cream"](around:${radius},${lat},${lng});
+  nwr["amenity"="ice_cream"](around:${radius},${lat},${lng});
+  nwr["cuisine"~"ice_cream|frozen_yogurt",i](around:${radius},${lat},${lng});
+  nwr["ice_cream"="yes"](around:${radius},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"(^|;)ice_cream(;|$)",i](around:${radius},${lat},${lng});
+  nwr["shop"~"^(convenience|supermarket|department_store)$"](around:${radius},${lat},${lng});
 );
 out center;
     `.trim();
 }
 
-function buildSupportQuery(lat, lng) {
+function buildSupportQuery(lat, lng, radius = searchRadius) {
     return `
 [out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
 (
-  nwr["amenity"="drinking_water"](around:${SEARCH_RADIUS},${lat},${lng});
-  node["amenity"="vending_machine"]["vending"~"(^|;)(drinks|water)(;|$)",i](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["leisure"="park"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="shelter"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["amenity"="toilets"](around:${SEARCH_RADIUS},${lat},${lng});
-  nwr["emergency"="defibrillator"](around:${SEARCH_RADIUS},${lat},${lng});
+  nwr["amenity"="drinking_water"](around:${radius},${lat},${lng});
+  node["amenity"="vending_machine"]["vending"~"(^|;)(drinks|water)(;|$)",i](around:${radius},${lat},${lng});
+  nwr["leisure"="park"](around:${radius},${lat},${lng});
+  nwr["amenity"="shelter"](around:${radius},${lat},${lng});
+  nwr["amenity"="toilets"](around:${radius},${lat},${lng});
+  nwr["emergency"="defibrillator"](around:${radius},${lat},${lng});
 );
 out center;
     `.trim();
@@ -640,7 +686,7 @@ async function requestOverpass(endpoint, query, externalSignal) {
         externalSignal?.removeEventListener("abort", abortFromExternal);
     }
 }
-function normalizeFacilities(elements = [], originLat, originLng, sourceUpdatedAt = "") {
+function normalizeFacilities(elements = [], originLat, originLng, sourceUpdatedAt = "", radius = searchRadius) {
     return elements.map((element) => {
         const facilityLat = element.lat ?? element.center?.lat;
         const facilityLng = element.lon ?? element.center?.lon;
@@ -688,7 +734,7 @@ function normalizeFacilities(elements = [], originLat, originLng, sourceUpdatedA
         Number.isFinite(facility.lat) &&
         Number.isFinite(facility.lng) &&
         Number.isFinite(facility.distance) &&
-        facility.distance <= SEARCH_RADIUS &&
+        facility.distance <= radius &&
         isUsableOsmFacility(facility.tags)
     );
 }
@@ -731,13 +777,13 @@ function updateDataFreshness(text, tone = "") {
     element.dataset.tone = tone;
 }
 
-function updateSearchArea(position) {
+function updateSearchArea(position, radius = searchRadius) {
     if (!map || !position) return;
     const latlng = [position.lat, position.lng];
 
     if (!searchAreaCircle) {
         searchAreaCircle = L.circle(latlng, {
-            radius: SEARCH_RADIUS,
+            radius,
             color: "#49b7ff",
             weight: 2,
             dashArray: "7 9",
@@ -747,17 +793,17 @@ function updateSearchArea(position) {
         }).addTo(map);
     } else {
         searchAreaCircle.setLatLng(latlng);
-        searchAreaCircle.setRadius(SEARCH_RADIUS);
+        searchAreaCircle.setRadius(radius);
     }
 }
 
-function facilityCacheKey(lat, lng, segment) {
-    return `${FACILITY_CACHE_PREFIX}${lat.toFixed(3)}:${lng.toFixed(3)}:${SEARCH_RADIUS}:${segment}`;
+function facilityCacheKey(lat, lng, segment, radius = searchRadius) {
+    return `${FACILITY_CACHE_PREFIX}${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}:${segment}`;
 }
 
-function readFacilityCache(lat, lng, segment) {
+function readFacilityCache(lat, lng, segment, radius = searchRadius) {
     try {
-        const key = facilityCacheKey(lat, lng, segment);
+        const key = facilityCacheKey(lat, lng, segment, radius);
         const raw = sessionStorage.getItem(key);
         if (!raw) return [];
         const record = JSON.parse(raw);
@@ -771,9 +817,9 @@ function readFacilityCache(lat, lng, segment) {
     }
 }
 
-function saveFacilityCache(lat, lng, segment, nextFacilities) {
+function saveFacilityCache(lat, lng, segment, nextFacilities, radius = searchRadius) {
     try {
-        sessionStorage.setItem(facilityCacheKey(lat, lng, segment), JSON.stringify({
+        sessionStorage.setItem(facilityCacheKey(lat, lng, segment, radius), JSON.stringify({
             savedAt: Date.now(),
             facilities: nextFacilities
         }));
@@ -782,7 +828,7 @@ function saveFacilityCache(lat, lng, segment, nextFacilities) {
     }
 }
 
-function refreshFacilityDistances(nextFacilities, originLat, originLng) {
+function refreshFacilityDistances(nextFacilities, originLat, originLng, radius = searchRadius) {
     return nextFacilities.map((facility) => {
         const distance = calculateDistance(originLat, originLng, facility.lat, facility.lng);
         return {
@@ -791,11 +837,11 @@ function refreshFacilityDistances(nextFacilities, originLat, originLng) {
             walkMinutes: Math.max(1, Math.round(distance / 80))
         };
     }).filter((facility) =>
-        Number.isFinite(facility.distance) && facility.distance <= SEARCH_RADIUS
+        Number.isFinite(facility.distance) && facility.distance <= radius
     );
 }
 
-function getOfficialFacilities(originLat, originLng) {
+function getOfficialFacilities(originLat, originLng, radius = searchRadius) {
     if (typeof FACILITIES === "undefined" || !Array.isArray(FACILITIES)) return [];
 
     return FACILITIES.map((entry) => {
@@ -835,7 +881,7 @@ function getOfficialFacilities(originLat, originLng) {
             distance,
             walkMinutes: Math.max(1, Math.round(distance / 80))
         };
-    }).filter((facility) => facility.distance <= SEARCH_RADIUS);
+    }).filter((facility) => facility.distance <= radius);
 }
 
 function deduplicateFacilities(nextFacilities) {
@@ -1127,7 +1173,7 @@ function createFacilityCards() {
             <div class="empty-results">
                 <div>
                     <span class="facility-card-icon">ICE</span>
-                    <strong>この1km圏内では見つかりませんでした</strong>
+                    <strong>この${formatSearchRadius(searchRadius)}圏内では見つかりませんでした</strong>
                     地図を動かすと、その中央から自動でもう一度探します。
                 </div>
             </div>
@@ -1184,6 +1230,9 @@ function createFacilityCards() {
 
         card.querySelector(".map-btn")?.addEventListener("click", () => {
             map.flyTo([facility.lat, facility.lng], 17, { animate: true, duration: 0.8 });
+            if (window.matchMedia("(max-width: 899px)").matches) {
+                setSheetExpanded(false);
+            }
             const marker = facilityMarkers.find((item) =>
                 item.getLatLng().lat === facility.lat && item.getLatLng().lng === facility.lng
             );
@@ -1271,6 +1320,9 @@ function highlightCard(facilityId) {
     const card = document.getElementById(`card-${facilityId}`);
     if (!card) return;
 
+    if (window.matchMedia("(max-width: 899px)").matches) {
+        setSheetExpanded(true);
+    }
     card.scrollIntoView({ behavior: "smooth", block: "nearest" });
     card.classList.add("is-highlighted");
 
@@ -1322,6 +1374,28 @@ function updateLocationHeaderName(nameText) {
     }
 }
 
+function updateSearchOriginLabel(originLabel) {
+    activeSearchOriginLabel = originLabel;
+    updateLocationHeaderName(
+        `${originLabel}から${formatSearchRadius(searchRadius)}`
+    );
+}
+
+function setSheetExpanded(expanded) {
+    const sheet = document.getElementById("sheet");
+    const sheetHandle = document.getElementById("sheetHandle");
+    if (!sheet || !sheetHandle) return;
+
+    sheet.classList.toggle("expanded", expanded);
+    document.body.classList.toggle("sheet-expanded", expanded);
+    sheetHandle.setAttribute("aria-expanded", String(expanded));
+    sheetHandle.setAttribute(
+        "aria-label",
+        expanded ? "施設一覧を閉じる" : "施設一覧を開く"
+    );
+    scheduleMapResize(260);
+}
+
 
 /*======================================================================
     UIイベントリスナー登録
@@ -1354,7 +1428,44 @@ function registerEvents() {
     }
 
     //----------------------------------------------------------
-    // 2. フィルターチップ切り替え
+    // 2. 検索半径の変更
+    //----------------------------------------------------------
+    const radiusSelect = document.getElementById("radiusSelect");
+    if (radiusSelect) {
+        radiusSelect.addEventListener("change", () => {
+            const nextRadius = Number(radiusSelect.value);
+            if (!SEARCH_RADIUS_OPTIONS.includes(nextRadius) || nextRadius === searchRadius) {
+                updateSearchRadiusUi();
+                return;
+            }
+
+            searchRadius = nextRadius;
+            try {
+                localStorage.setItem(SEARCH_RADIUS_STORAGE_KEY, String(searchRadius));
+            } catch {
+                // 保存できない環境でも現在のタブでは変更を維持する。
+            }
+
+            updateSearchRadiusUi();
+            updateSearchOriginLabel(activeSearchOriginLabel);
+            setSheetExpanded(false);
+            clearTimeout(dragSearchTimer);
+            draggedMapPendingSearch = false;
+            facilitySearchController?.abort();
+            const mapCenter = !followUser && map
+                ? map.getCenter()
+                : null;
+            const searchPosition = mapCenter
+                ? { lat: mapCenter.lat, lng: mapCenter.lng, accuracy: 0 }
+                : activeSearchPosition || currentPosition;
+            if (mapCenter) updateSearchOriginLabel("地図中央");
+            showToast(`${formatSearchRadius(searchRadius)}の範囲で探し直します。`);
+            loadFacilities(searchPosition);
+        });
+    }
+
+    //----------------------------------------------------------
+    // 3. フィルターチップ切り替え
     //----------------------------------------------------------
     const filterChips = document.querySelectorAll("#filterBar .chip");
     filterChips.forEach((chip) => {
@@ -1376,16 +1487,13 @@ function registerEvents() {
     });
 
     //----------------------------------------------------------
-    // 3. ボトムシートの開閉（タップ時）
+    // 4. ボトムシートの開閉（タップ時）
     //----------------------------------------------------------
     const sheetHandle = document.getElementById("sheetHandle");
     const sheet = document.getElementById("sheet");
     if (sheetHandle && sheet) {
         sheetHandle.addEventListener("click", () => {
-            const expanded = sheet.classList.toggle("expanded");
-            document.body.classList.toggle("sheet-expanded", expanded);
-            sheetHandle.setAttribute("aria-expanded", String(expanded));
-            scheduleMapResize(260);
+            setSheetExpanded(!sheet.classList.contains("expanded"));
         });
     }
 }

@@ -25,15 +25,15 @@
 
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 
-    <title>アイス、どこ？｜近くのアイスを1kmで探す</title>
+    <title>アイス、どこ？｜近くのアイスを探す</title>
 
     <meta name="theme-color" content="#fff8ed">
 
-    <meta name="description" content="現在地や地図中央から1km以内のアイス専門店・コンビニ・スーパーを探して徒歩ナビを開ける、かわいいアイスマップ。">
+    <meta name="description" content="現在地や地図中央から選んだ半径内のアイス専門店・コンビニ・スーパーを探して徒歩ナビを開ける、かわいいアイスマップ。">
     <meta name="application-name" content="ICE MAP">
     <meta name="apple-mobile-web-app-title" content="アイス、どこ？">
     <meta property="og:title" content="アイス、どこ？｜ICE MAP">
-    <meta property="og:description" content="近くでアイスを買えそうな場所を1km圏内から探せます。">
+    <meta property="og:description" content="近くでアイスを買えそうな場所を、選べる範囲から探せます。">
     <meta property="og:type" content="website">
     <meta property="og:image" content="https://spthx.github.io/ice-map/images/ice-map-512.png">
     <meta property="og:image:alt" content="ソフトクリームと地図ピンを組み合わせたICE MAPロゴ">
@@ -50,14 +50,14 @@
 
     <link rel="stylesheet" href="css/theme.css?v=20260728a">
     <link rel="stylesheet" href="css/layout.css?v=20260728a">
-    <link rel="stylesheet" href="css/header.css?v=20260728a">
+    <link rel="stylesheet" href="css/header.css?v=20260728b">
     <link rel="stylesheet" href="css/filter.css?v=20260728a">
     <link rel="stylesheet" href="css/sheet.css?v=20260728a">
     <link rel="stylesheet" href="css/card.css?v=20260728a">
     <link rel="stylesheet" href="css/marker.css?v=20260728a">
     <link rel="stylesheet" href="css/modal.css?v=20260728a">
     <link rel="stylesheet" href="css/animation.css?v=20260728a">
-    <link rel="stylesheet" href="css/responsive.css?v=20260728a">
+    <link rel="stylesheet" href="css/responsive.css?v=20260728b">
     <link rel="stylesheet" href="css/toast.css?v=20260728a">
 
 </head>
@@ -76,7 +76,7 @@
 
 ========================================================== -->
 
-    <div id="map" role="region" aria-label="地図。動かすと中央から1km以内を再検索します。"></div>
+    <div id="map" role="region" aria-label="地図。動かすと選択中の範囲で再検索します。"></div>
 
 
 
@@ -85,7 +85,7 @@
     <div class="mapAtmosphere"></div>
     <div class="searchCenterIndicator" aria-hidden="true">
         <span></span>
-        <em>この場所から1km</em>
+        <em id="searchRadiusLabel">この場所から1km</em>
     </div>
 
 
@@ -152,7 +152,15 @@
         <!-- 右側 -->
 
         <div class="searchSummary" aria-label="検索状態">
-            <div class="radiusBadge"><span>RADIUS</span><strong>1 km</strong></div>
+            <label class="radiusBadge" for="radiusSelect">
+                <span>RADIUS</span>
+                <select id="radiusSelect" aria-label="検索半径">
+                    <option value="300">300m</option>
+                    <option value="500">500m</option>
+                    <option value="1000" selected>1km</option>
+                    <option value="1500">1.5km</option>
+                </select>
+            </label>
             <div id="dataFreshness" class="dataFreshness" role="status">準備中</div>
 
         </div>
@@ -296,7 +304,7 @@
 
         <!-- シート開閉ハンドル -->
 
-        <button id="sheetHandle" class="sheetHandle" aria-label="施設一覧を開閉" aria-controls="cardList" aria-expanded="false">
+        <button id="sheetHandle" class="sheetHandle" aria-label="施設一覧を開く" aria-controls="cardList" aria-expanded="false">
 
             <span></span>
 
@@ -442,7 +450,7 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 
     <script src="js/data.js?v=20260728a"></script>
-    <script src="js/app.js?v=20260728a"></script>
+    <script src="js/app.js?v=20260728b"></script>
 
 </body>
 
