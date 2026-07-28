@@ -49,6 +49,7 @@ const OVERPASS_QUERY_TIMEOUT = 8;
 const DISPLAY_LIMIT_PER_CATEGORY = 80;
 const DISPLAY_LIMIT_ALL = 120;
 const FACILITY_CACHE_TTL = 15 * 60 * 1000;
+const RETAIL_CACHE_TTL = 6 * 60 * 60 * 1000;
 const FACILITY_CACHE_PREFIX = "icemap:facilities:v3:";
 
 // 公開Overpass API。短い上限時間で順番にフォールバックする。
@@ -527,13 +528,48 @@ async function loadFacilities(searchPosition = currentPosition) {
         accuracy: searchPosition.accuracy || 0
     };
     saveSearchPosition(activeSearchPosition);
-    const cachedIceFacilities = readFacilityCache(lat, lng, "ice", radius);
+    const cachedIceSegment = readFacilityCache(lat, lng, "ice", radius);
+    const cachedRetailSegment = readFacilityCache(lat, lng, "retail", radius);
+    const legacyRetailFacilities = cachedIceSegment.filter(isRetailFacility);
+    const cachedIceFacilities = cachedIceSegment.filter((facility) =>
+        !isRetailFacility(facility)
+    );
+    const cachedRetailFacilities = deduplicateFacilities([
+        ...cachedRetailSegment,
+        ...legacyRetailFacilities
+    ]);
     const cachedSupportFacilities = readFacilityCache(lat, lng, "support", radius);
+    if (
+        !hasFacilityCacheRecord(lat, lng, "retail", radius) &&
+        legacyRetailFacilities.length > 0
+    ) {
+        saveFacilityCache(lat, lng, "retail", legacyRetailFacilities, radius);
+    }
+    const officialFacilities = getOfficialFacilities(lat, lng, radius);
+    const segmentFacilities = {
+        ice: cachedIceFacilities,
+        retail: cachedRetailFacilities,
+        support: cachedSupportFacilities
+    };
+
+    const applyFacilities = () => {
+        facilities = deduplicateFacilities(
+            refreshFacilityDistances([
+                ...officialFacilities,
+                ...segmentFacilities.ice,
+                ...segmentFacilities.retail,
+                ...segmentFacilities.support
+            ], lat, lng, radius)
+        );
+        renderFacilities();
+    };
+
     const cachedFacilities = deduplicateFacilities([
+        ...officialFacilities,
         ...cachedIceFacilities,
+        ...cachedRetailFacilities,
         ...cachedSupportFacilities
     ]);
-    const officialFacilities = getOfficialFacilities(lat, lng, radius);
 
     updateSearchArea(searchPosition, radius);
     updateDataFreshness("検索中", "loading");
@@ -547,91 +583,79 @@ async function loadFacilities(searchPosition = currentPosition) {
     }
 
     try {
-        const icePromise = fetchOverpass(buildIceQuery(lat, lng, radius), signal);
-        const supportPromise = fetchOverpass(buildSupportQuery(lat, lng, radius), signal);
-        const iceData = await icePromise;
-        if (signal.aborted || requestId !== facilityRequestId) return;
-        const normalizedIceFacilities = iceData
-            ? normalizeFacilities(
-                iceData.elements,
+        const loadSegment = async (key, query, cacheSegment) => {
+            const data = await fetchOverpass(query, signal);
+            if (signal.aborted || requestId !== facilityRequestId || !data) {
+                return false;
+            }
+
+            const normalized = normalizeFacilities(
+                data.elements,
                 lat,
                 lng,
-                iceData?.osm3s?.timestamp_osm_base || "",
+                data?.osm3s?.timestamp_osm_base || "",
                 radius
-            )
-            : [];
-
-        if (iceData) {
-            saveFacilityCache(lat, lng, "ice", normalizedIceFacilities, radius);
-            facilities = deduplicateFacilities([
-                ...officialFacilities,
-                ...normalizedIceFacilities,
-                ...refreshFacilityDistances(cachedSupportFacilities, lat, lng, radius)
-            ]);
-            renderFacilities();
-            const provisionalIceCount = facilities.filter((facility) =>
-                facility.categories?.includes("ice")
-            ).length;
-            setFacilityMessage(
-                `アイス候補を${provisionalIceCount}件表示しました。給水・休憩・AEDも確認しています。`
             );
-        }
+            segmentFacilities[key] = normalized;
+            saveFacilityCache(lat, lng, cacheSegment, normalized, radius);
+            applyFacilities();
+            return true;
+        };
 
-        const supportData = await supportPromise;
-        if (signal.aborted || requestId !== facilityRequestId) return;
-
-        const nextFacilities = [...officialFacilities];
-        const normalizedSupportFacilities = supportData
-            ? normalizeFacilities(
-                supportData.elements,
-                lat,
-                lng,
-                supportData?.osm3s?.timestamp_osm_base || "",
-                radius
-            )
-            : [];
-
-        if (iceData) {
-            nextFacilities.push(...normalizedIceFacilities);
-        } else {
-            nextFacilities.push(...cachedIceFacilities);
-        }
-
-        if (supportData) {
-            saveFacilityCache(lat, lng, "support", normalizedSupportFacilities, radius);
-            nextFacilities.push(...normalizedSupportFacilities);
-        } else {
-            nextFacilities.push(...cachedSupportFacilities);
-        }
-
-        facilities = deduplicateFacilities(
-            refreshFacilityDistances(nextFacilities, lat, lng, radius)
+        const retailTask = loadSegment(
+            "retail",
+            buildRetailQuery(lat, lng, radius),
+            "retail"
         );
-        renderFacilities();
+        const iceTask = loadSegment(
+            "ice",
+            buildIceQuery(lat, lng, radius),
+            "ice"
+        );
+        const supportTask = Promise.race([retailTask, iceTask]).then(() => {
+            if (signal.aborted || requestId !== facilityRequestId) return false;
+            return loadSegment(
+                "support",
+                buildSupportQuery(lat, lng, radius),
+                "support"
+            );
+        });
+
+        const [retailSuccess, iceSuccess, supportSuccess] = await Promise.all([
+            retailTask,
+            iceTask,
+            supportTask
+        ]);
+        if (signal.aborted || requestId !== facilityRequestId) return;
 
         const iceCount = facilities.filter((facility) =>
             facility.categories?.includes("ice")
         ).length;
-        const anyRemoteSuccess = Boolean(iceData || supportData);
+        const anyRemoteSuccess = retailSuccess || iceSuccess || supportSuccess;
 
         if (anyRemoteSuccess) {
             lastSuccessfulUpdate = Date.now();
         }
 
-        if (iceData && supportData) {
+        if (retailSuccess && iceSuccess && supportSuccess) {
             updateDataFreshness(`${formatClock(lastSuccessfulUpdate)} 更新`, "success");
             setFacilityMessage(
                 iceCount > 0
                     ? `${formatSearchRadius(radius)}以内のアイス候補を${iceCount}件見つけました。`
                     : `${formatSearchRadius(radius)}以内に登録済みのアイス候補は見つかりませんでした。`
             );
-        } else if (iceData) {
-            updateDataFreshness("補助情報は前回分", "warning");
+        } else if (retailSuccess || iceSuccess) {
+            const unavailableLabels = [
+                !retailSuccess ? "コンビニ等" : "",
+                !iceSuccess ? "専門店" : "",
+                !supportSuccess ? "補助スポット" : ""
+            ].filter(Boolean);
+            updateDataFreshness("一部は保存済み", "warning");
             setFacilityMessage(
-                `アイス候補を${iceCount}件表示中。給水・休憩・AEDは取得できなかったため、保存済み情報があれば併用しています。`,
+                `アイス候補を${iceCount}件表示中。${unavailableLabels.join("・")}は取得できなかったため、保存済み情報があれば併用しています。`,
                 "warning"
             );
-        } else if (supportData) {
+        } else if (supportSuccess) {
             updateDataFreshness("アイス情報を取得できず", "warning");
             setFacilityMessage(
                 "アイス情報を取得できませんでした。補助スポットのみ最新情報で表示しています。",
@@ -665,6 +689,15 @@ function buildIceQuery(lat, lng, radius = searchRadius) {
   nwr["cuisine"~"ice_cream|frozen_yogurt",i](around:${radius},${lat},${lng});
   nwr["ice_cream"="yes"](around:${radius},${lat},${lng});
   node["amenity"="vending_machine"]["vending"~"(^|;)ice_cream(;|$)",i](around:${radius},${lat},${lng});
+);
+out center;
+    `.trim();
+}
+
+function buildRetailQuery(lat, lng, radius = searchRadius) {
+    return `
+[out:json][timeout:${OVERPASS_QUERY_TIMEOUT}];
+(
   nwr["shop"~"^(convenience|supermarket|department_store)$"](around:${radius},${lat},${lng});
 );
 out center;
@@ -866,14 +899,30 @@ function facilityCacheKey(lat, lng, segment, radius = searchRadius) {
     return `${FACILITY_CACHE_PREFIX}${lat.toFixed(3)}:${lng.toFixed(3)}:${radius}:${segment}`;
 }
 
+function facilityCacheStorage(segment) {
+    return segment === "retail" ? localStorage : sessionStorage;
+}
+
+function hasFacilityCacheRecord(lat, lng, segment, radius = searchRadius) {
+    try {
+        return facilityCacheStorage(segment).getItem(
+            facilityCacheKey(lat, lng, segment, radius)
+        ) !== null;
+    } catch {
+        return false;
+    }
+}
+
 function readFacilityCache(lat, lng, segment, radius = searchRadius) {
     try {
         const key = facilityCacheKey(lat, lng, segment, radius);
-        const raw = sessionStorage.getItem(key);
+        const storage = facilityCacheStorage(segment);
+        const cacheTtl = segment === "retail" ? RETAIL_CACHE_TTL : FACILITY_CACHE_TTL;
+        const raw = storage.getItem(key);
         if (!raw) return [];
         const record = JSON.parse(raw);
-        if (!record?.savedAt || Date.now() - record.savedAt > FACILITY_CACHE_TTL) {
-            sessionStorage.removeItem(key);
+        if (!record?.savedAt || Date.now() - record.savedAt > cacheTtl) {
+            storage.removeItem(key);
             return [];
         }
         return Array.isArray(record.facilities) ? record.facilities : [];
@@ -884,7 +933,8 @@ function readFacilityCache(lat, lng, segment, radius = searchRadius) {
 
 function saveFacilityCache(lat, lng, segment, nextFacilities, radius = searchRadius) {
     try {
-        sessionStorage.setItem(facilityCacheKey(lat, lng, segment, radius), JSON.stringify({
+        const storage = facilityCacheStorage(segment);
+        storage.setItem(facilityCacheKey(lat, lng, segment, radius), JSON.stringify({
             savedAt: Date.now(),
             facilities: nextFacilities
         }));
@@ -1029,6 +1079,12 @@ function compareFacilityQuality(left, right) {
 function facilityTimestamp(facility) {
     const timestamp = Date.parse(facility.sourceUpdatedAt || "");
     return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+function isRetailFacility(facility) {
+    return ["convenience", "supermarket", "department_store"].includes(
+        facility?.tags?.shop
+    );
 }
 
 function isUsableOsmFacility(tags = {}) {
