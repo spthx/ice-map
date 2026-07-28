@@ -18,7 +18,7 @@
 
     position:absolute;
 
-    top:78px;
+    top:88px;
 
     left:10px;
 
@@ -28,11 +28,13 @@
 
     display:flex;
 
-    gap:8px;
+    gap:7px;
 
     overflow-x:auto;
 
-    scrollbar-width:none;
+    scrollbar-width:thin;
+
+    scrollbar-color:rgba(23,58,97,.28) transparent;
 
     padding:4px 0;
 
@@ -40,7 +42,17 @@
 
 #filterBar::-webkit-scrollbar{
 
-    display:none;
+    display:block;
+
+    height:3px;
+
+}
+
+#filterBar::-webkit-scrollbar-thumb{
+
+    border-radius:999px;
+
+    background:rgba(23,58,97,.28);
 
 }
 
@@ -50,9 +62,15 @@
 
     flex:0 0 auto;
 
-    width:58px;
+    width:auto;
 
-    height:58px;
+    height:48px;
+
+    min-width:68px;
+
+    padding:0 12px;
+
+    border:1px solid rgba(255,255,255,.9);
 
     border-radius:16px;
 
@@ -62,13 +80,13 @@
 
     display:flex;
 
-    flex-direction:column;
+    flex-direction:row;
 
     justify-content:center;
 
     align-items:center;
 
-    gap:2px;
+    gap:6px;
 
     box-shadow:var(--shadow-sm);
 
@@ -94,9 +112,9 @@
 
             135deg,
 
-            var(--primary),
+            var(--navy),
 
-            var(--mint)
+            #245a86
 
         );
 
@@ -108,7 +126,13 @@
 
 .chipIcon{
 
-    font-size:20px;
+    min-width:24px;
+
+    font-size:9px;
+
+    font-weight:900;
+
+    letter-spacing:-.02em;
 
     display:flex;
 
@@ -118,11 +142,19 @@
 
 }
 
+.chipIcon img{
+
+    width:24px;
+
+    height:24px;
+
+}
+
 
 
 .chip span{
 
-    font-size:10px;
+    font-size:11px;
 
     font-weight:700;
 

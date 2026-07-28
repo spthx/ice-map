@@ -2,7 +2,7 @@
 
  役割: アプリ上部ヘッダー（ブランドロゴ、タイトル、現在地表示、WBGT/アイス必要度パネル）のスタイル管理
  担当UI: トップバーヘッダー、ブランド表記、WBGTパネル
- 関連HTML: <header class="topbar">, <div class="brand">, <div class="brandMark">, <div class="brandCopy">, <div class="productName">, <h1>, <div class="locationStatus">, <div class="heatPanel">, <div class="iceLevel">, <div class="wbgt">
+ 関連HTML: <header class="topbar">, <div class="brand">, <div class="brandMark">, <div class="brandCopy">, <div class="productName">, <h1>, <div class="locationStatus">, <div class="searchSummary">
 
 ====================================================================*/
 
@@ -30,13 +30,17 @@
 
     align-items:center;
 
-    padding:10px 14px;
+    min-height:72px;
 
-    border-radius:20px;
+    padding:9px 12px;
+
+    border:1px solid rgba(255,255,255,.88);
+
+    border-radius:24px;
 
     background:
 
-        rgba(255,255,255,.85);
+        rgba(255,253,248,.93);
 
     backdrop-filter:
 
@@ -58,41 +62,55 @@
 
     gap:10px;
 
+    min-width:0;
+
 }
 
 
 
 .brandMark{
 
-    display:flex;
+    position:relative;
+
+    display:block;
 
     justify-content:center;
 
     align-items:center;
 
-    width:46px;
+    flex:0 0 52px;
 
-    height:46px;
+    width:52px;
+
+    height:52px;
 
     border-radius:14px;
 
-    background:
+    overflow:hidden;
 
-        linear-gradient(
-
-            135deg,
-
-            #8ee4ff,
-
-            #47b7ff
-
-        );
-
-    color:white;
+    background:#fff;
 
     box-shadow:
 
-        0 6px 16px rgba(71,183,255,.35);
+        0 8px 22px rgba(23,58,97,.12);
+
+}
+
+.brandMark img{
+
+    position:absolute;
+
+    top:-18%;
+
+    left:-23%;
+
+    width:146%;
+
+    height:146%;
+
+    max-width:none;
+
+    object-fit:contain;
 
 }
 
@@ -104,17 +122,19 @@
 
     flex-direction:column;
 
+    min-width:0;
+
 }
 
 
 
 .productName{
 
-    font-size:10px;
+    font-size:9px;
 
     letter-spacing:.30em;
 
-    color:var(--primary-dark);
+    color:var(--navy);
 
     font-weight:700;
 
@@ -126,9 +146,13 @@
 
     margin-top:0px;
 
-    font-size:18px;
+    font-size:19px;
 
     font-weight:900;
+
+    color:var(--navy);
+
+    letter-spacing:.02em;
 
 }
 
@@ -142,6 +166,12 @@
 
     color:var(--sub);
 
+    overflow:hidden;
+
+    text-overflow:ellipsis;
+
+    white-space:nowrap;
+
 }
 
 
@@ -152,7 +182,7 @@
 
 ====================================================================*/
 
-.heatPanel{
+.searchSummary{
 
     display:flex;
 
@@ -160,39 +190,67 @@
 
     align-items:flex-end;
 
-    gap:6px;
+    gap:3px;
 
 }
 
+.radiusBadge{
 
+    display:flex;
 
-.iceLevel{
+    align-items:baseline;
 
-    font-size:26px;
+    gap:5px;
 
-    letter-spacing:2px;
+    padding:7px 10px 6px;
+
+    border-radius:14px;
+
+    background:var(--cream);
+
+    color:var(--navy);
 
 }
 
+.radiusBadge span{
 
+    font-size:7px;
 
-.wbgt{
+    font-weight:900;
 
-    padding:
+    letter-spacing:.13em;
 
-        6px 12px;
+}
 
-    border-radius:999px;
+.radiusBadge strong{
 
-    background:
+    font-size:15px;
 
-        var(--orange-light);
+    line-height:1;
 
-    color:#b86a00;
+}
 
-    font-size:13px;
+.dataFreshness{
+
+    max-width:90px;
+
+    overflow:hidden;
+
+    color:var(--sub);
+
+    font-size:9px;
 
     font-weight:700;
 
+    text-overflow:ellipsis;
+
+    white-space:nowrap;
+
 }
+
+.dataFreshness[data-tone="loading"]{color:var(--primary-dark)}
+
+.dataFreshness[data-tone="success"]{color:#278061}
+
+.dataFreshness[data-tone="warning"]{color:#b3653e}
 

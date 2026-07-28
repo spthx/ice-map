@@ -25,12 +25,22 @@
 
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 
-    <title>🍦 IceMap</title>
+    <title>アイス、どこ？｜近くのアイスを1kmで探す</title>
 
-    <meta name="theme-color" content="#49b7ff">
+    <meta name="theme-color" content="#fff8ed">
 
-    <meta name="description" content="夏を快適に歩くためのアイスマップ">
-    <link rel="icon" href="images/ice_cream_icon.svg">
+    <meta name="description" content="現在地や地図中央から1km以内のアイス専門店・コンビニ・スーパーを探して徒歩ナビを開ける、かわいいアイスマップ。">
+    <meta name="application-name" content="ICE MAP">
+    <meta name="apple-mobile-web-app-title" content="アイス、どこ？">
+    <meta property="og:title" content="アイス、どこ？｜ICE MAP">
+    <meta property="og:description" content="近くでアイスを買えそうな場所を1km圏内から探せます。">
+    <meta property="og:type" content="website">
+    <meta property="og:image" content="https://spthx.github.io/ice-map/images/ice-map-512.png">
+    <meta property="og:image:alt" content="ソフトクリームと地図ピンを組み合わせたICE MAPロゴ">
+    <meta name="twitter:card" content="summary">
+    <link rel="icon" type="image/png" sizes="192x192" href="images/ice-map-192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="images/ice-map-apple-touch.png">
+    <link rel="manifest" href="manifest.webmanifest">
 
     <!-- Leaflet -->
 
@@ -38,17 +48,17 @@
 
     <!-- Style -->
 
-    <link rel="stylesheet" href="css/theme.css?v=20260724e">
-    <link rel="stylesheet" href="css/layout.css?v=20260724e">
-    <link rel="stylesheet" href="css/header.css?v=20260724e">
-    <link rel="stylesheet" href="css/filter.css?v=20260724e">
-    <link rel="stylesheet" href="css/sheet.css?v=20260724e">
-    <link rel="stylesheet" href="css/card.css?v=20260724e">
-    <link rel="stylesheet" href="css/marker.css?v=20260724e">
-    <link rel="stylesheet" href="css/modal.css?v=20260724e">
-    <link rel="stylesheet" href="css/animation.css?v=20260724e">
-    <link rel="stylesheet" href="css/responsive.css?v=20260724e">
-    <link rel="stylesheet" href="css/toast.css?v=20260724e">
+    <link rel="stylesheet" href="css/theme.css?v=20260728a">
+    <link rel="stylesheet" href="css/layout.css?v=20260728a">
+    <link rel="stylesheet" href="css/header.css?v=20260728a">
+    <link rel="stylesheet" href="css/filter.css?v=20260728a">
+    <link rel="stylesheet" href="css/sheet.css?v=20260728a">
+    <link rel="stylesheet" href="css/card.css?v=20260728a">
+    <link rel="stylesheet" href="css/marker.css?v=20260728a">
+    <link rel="stylesheet" href="css/modal.css?v=20260728a">
+    <link rel="stylesheet" href="css/animation.css?v=20260728a">
+    <link rel="stylesheet" href="css/responsive.css?v=20260728a">
+    <link rel="stylesheet" href="css/toast.css?v=20260728a">
 
 </head>
 
@@ -66,13 +76,17 @@
 
 ========================================================== -->
 
-    <div id="map"></div>
+    <div id="map" role="region" aria-label="地図。動かすと中央から1km以内を再検索します。"></div>
 
 
 
     <!-- 背景演出 -->
 
     <div class="mapAtmosphere"></div>
+    <div class="searchCenterIndicator" aria-hidden="true">
+        <span></span>
+        <em>この場所から1km</em>
+    </div>
 
 
 
@@ -85,8 +99,8 @@
      内容
         ・アプリタイトル
         ・現在地
-        ・WBGT
-        ・アイス必要度
+        ・検索半径
+        ・データ更新状態
 
      JS
         ui.js
@@ -99,9 +113,8 @@
 
         <div class="brand">
 
-            <div class="brandMark" style="background: none; box-shadow: none;">
-                <img src="images/ice_cream_icon.svg" alt="IceMap"
-                    style="width: 44px; height: 44px; object-fit: contain; filter: drop-shadow(0 4px 8px rgba(0,0,0,0.2));">
+            <div class="brandMark" aria-hidden="true">
+                <img src="images/ice-map-canva.png" alt="">
             </div>
 
             <div class="brandCopy">
@@ -114,13 +127,13 @@
 
                 <h1>
 
-                    アイスマップ
+                    アイス、どこ？
 
                 </h1>
 
                 <div class="locationStatus">
 
-                    📍
+                    ●
 
                     <span id="currentLocationName">
 
@@ -138,19 +151,9 @@
 
         <!-- 右側 -->
 
-        <div class="heatPanel">
-
-            <div id="statusIce" class="iceLevel">
-
-                🍨🍨🍨
-
-            </div>
-
-            <div id="statusWBGT" class="wbgt">
-
-                WBGT --
-
-            </div>
+        <div class="searchSummary" aria-label="検索状態">
+            <div class="radiusBadge"><span>RADIUS</span><strong>1 km</strong></div>
+            <div id="dataFreshness" class="dataFreshness" role="status">準備中</div>
 
         </div>
 
@@ -180,10 +183,10 @@
 
     <nav id="filterBar" aria-label="施設カテゴリ">
 
-        <button class="chip active" data-filter="all">
+        <button class="chip" data-filter="all" aria-pressed="false">
 
             <div class="chipIcon">
-                🗺️
+                ALL
             </div>
 
             <span>すべて</span>
@@ -191,10 +194,10 @@
         </button>
 
 
-        <button class="chip" data-filter="ice">
+        <button class="chip active" data-filter="ice" aria-pressed="true">
 
             <div class="chipIcon">
-                <img src="images/ice_cream_icon.svg" alt="アイス" style="width: 26px; height: 26px;">
+                <img src="images/ice_cream_icon.svg" alt="">
             </div>
 
             <span>アイス</span>
@@ -202,10 +205,10 @@
         </button>
 
 
-        <button class="chip" data-filter="drink">
+        <button class="chip" data-filter="drink" aria-pressed="false">
 
             <div class="chipIcon">
-                🥤
+                H₂O
             </div>
 
             <span>給水</span>
@@ -213,10 +216,10 @@
         </button>
 
 
-        <button class="chip" data-filter="park">
+        <button class="chip" data-filter="park" aria-pressed="false">
 
             <div class="chipIcon">
-                🌳
+                REST
             </div>
 
             <span>休憩</span>
@@ -224,10 +227,10 @@
         </button>
 
 
-        <button class="chip" data-filter="toilet">
+        <button class="chip" data-filter="toilet" aria-pressed="false">
 
             <div class="chipIcon">
-                🚻
+                WC
             </div>
 
             <span>トイレ</span>
@@ -235,10 +238,10 @@
         </button>
 
 
-        <button class="chip" data-filter="aed">
+        <button class="chip" data-filter="aed" aria-pressed="false">
 
             <div class="chipIcon">
-                ❤️
+                AED
             </div>
 
             <span>AED</span>
@@ -268,7 +271,7 @@
 
         <button id="currentLocationBtn" class="mapButton primary" title="現在地" aria-label="現在地を再取得して検索">
 
-            📍
+            ◎
 
         </button>
 
@@ -289,11 +292,11 @@
 
 ========================================================== -->
 
-    <section id="sheet">
+    <section id="sheet" aria-labelledby="sheetTitle">
 
         <!-- シート開閉ハンドル -->
 
-        <button id="sheetHandle" class="sheetHandle" aria-label="施設一覧を開閉" aria-expanded="false">
+        <button id="sheetHandle" class="sheetHandle" aria-label="施設一覧を開閉" aria-controls="cardList" aria-expanded="false">
 
             <span></span>
 
@@ -311,19 +314,15 @@
 
                 <div class="sheetSubTitle">
 
-                    Nearby Spots
+                    ICE CREAM NEARBY
 
                 </div>
 
-                <h2>
-
-                    近くのスポット
-
-                </h2>
+                <h2 id="sheetTitle">近くのアイス候補</h2>
 
             </div>
 
-            <div id="spotCount" class="spotCount">
+            <div id="spotCount" class="spotCount" aria-live="polite">
 
                 0件
 
@@ -340,8 +339,13 @@
 
     ======================================================= -->
 
-        <div id="messageArea">
+        <div id="messageArea" aria-live="polite">
 
+        </div>
+
+        <div class="dataNotice">
+            <span class="dataNoticeIcon" aria-hidden="true">i</span>
+            <p><strong>「専門・明記あり」と「販売候補」を区別しています。</strong> OpenStreetMapと、対応地域では自治体公式の涼み処を併用します。在庫・営業時間は現地と出典先でご確認ください。</p>
         </div>
 
 
@@ -379,99 +383,7 @@
 
 ========================================================== -->
 
-    <div id="toast"></div>
-
-
-
-
-
-    <!-- ==========================================================
-     NAVIGATION MODAL
-
-     目的地へ移動
-
-     Android
-        GoogleMap
-
-     iPhone
-        AppleMap
-
-     将来的には自動判定する
-
-========================================================== -->
-
-    <div id="routeModal" class="modal">
-
-        <div class="modalCard">
-
-            <h2>
-
-                ナビを開始します
-
-            </h2>
-
-            <p>
-
-                使用する地図アプリを選択してください。
-
-            </p>
-
-            <button id="googleRouteBtn" class="modalButton">
-
-                Google Maps
-
-            </button>
-
-            <button id="appleRouteBtn" class="modalButton">
-
-                Apple Maps
-
-            </button>
-
-            <button id="cancelRouteBtn" class="modalCancel">
-
-                キャンセル
-
-            </button>
-
-        </div>
-
-    </div>
-
-
-
-
-
-    <!-- ==========================================================
-     FACILITY DETAIL MODAL
-
-     施設詳細
-
-     TODO
-
-      写真
-      混雑
-      レビュー
-
-========================================================== -->
-
-    <div id="facilityModal" class="modal">
-
-        <div class="modalCard">
-
-            <div id="facilityDetail">
-
-            </div>
-
-            <button id="facilityClose">
-
-                閉じる
-
-            </button>
-
-        </div>
-
-    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
 
 
 
@@ -484,11 +396,11 @@
 
 ========================================================== -->
 
-    <div id="loadingScreen">
+    <div id="loadingScreen" role="status" aria-live="polite" aria-atomic="true" aria-busy="true">
 
         <div class="loadingCard">
 
-            <div class="spinner"></div>
+            <div class="loadingBrand"><img src="images/ice-map-canva.png" alt=""></div>
 
             <h2>
 
@@ -529,7 +441,8 @@
 
     <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 
-    <script src="js/app.js?v=20260724f"></script>
+    <script src="js/data.js?v=20260728a"></script>
+    <script src="js/app.js?v=20260728a"></script>
 
 </body>
 
